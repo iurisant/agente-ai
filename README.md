@@ -10,20 +10,27 @@ Um agente de IA para o terminal, no estilo do Claude Code, escrito em **Go** com
 |---|---|
 | Linguagem | Go |
 | Interface (TUI) | [Bubble Tea v2](https://charm.land/bubbletea) + Bubbles + Lip Gloss |
-| LLM | Claude via [anthropic-sdk-go](https://github.com/anthropics/anthropic-sdk-go) *(em breve)* |
+| LLM | Claude via [anthropic-sdk-go](https://github.com/anthropics/anthropic-sdk-go) |
 
 ## Como rodar
 
-Pré-requisito: Go 1.27+.
+Pré-requisitos: Go 1.27+ e uma chave da API da Anthropic ([platform.claude.com](https://platform.claude.com)).
 
 ```bash
+# Linux/macOS
+export ANTHROPIC_API_KEY="sk-ant-..."
+# Windows (PowerShell)
+$env:ANTHROPIC_API_KEY = "sk-ant-..."
+
 go run ./cmd/agente
 ```
+
+O modelo padrão é `claude-opus-5-5`. Para trocar, defina `AGENTE_MODEL` (ex.: `claude-sonnet-5-5`).
 
 ## Roadmap
 
 - [x] TUI básica com Bubble Tea
-- [ ] Integração com o Claude
+- [x] Integração com o Claude
 - [ ] Respostas em streaming
 - [ ] Markdown, rolagem e indicador de carregamento
 - [ ] Ferramentas (ler arquivos, listar diretórios) com loop de tool use
