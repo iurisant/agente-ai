@@ -1,0 +1,13 @@
+# binários
+/agente
+/agente.exe
+*.exe
+dist/
+
+# ambiente
+.env
+.env.*
+
+# editores
+.vscode/
+.idea/
