@@ -407,7 +407,7 @@ func (m *Model) renderAssistant(e *entry, wrap lipgloss.Style) string {
 func (m Model) View() tea.View {
 	content := "carregando…"
 	if m.ready {
-		header := headerStyle.Render("✻ agente-ai") + dimStyle.Render("  "+m.agent.Model)
+		header := headerStyle.Render("✻ agente-ai") + dimStyle.Render("  "+m.agent.ProviderName()+" · "+m.agent.Model)
 		var status string
 		switch {
 		case m.pending != nil:
