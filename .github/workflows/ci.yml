@@ -16,8 +16,28 @@ concurrency:
 jobs:
   # Verificações de qualidade: rodam uma vez só, no Linux.
   lint:
-    name: Formatação e análise estática
+    name: Formatação, análise estática e testes de banco
     runs-on: ubuntu-latest
+
+    # Um PostgreSQL com pgvector rodando ao lado do job, só durante o CI.
+    # Os testes do pacote rag usam esse banco; em outros sistemas eles são pulados.
+    services:
+      postgres:
+        image: pgvector/pgvector:pg17
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: agente_test
+        ports:
+          - 5432:5432
+        # Espera o banco aceitar conexões antes de começar os passos.
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      AGENTE_TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/agente_test
+
     steps:
       - uses: actions/checkout@v5
 

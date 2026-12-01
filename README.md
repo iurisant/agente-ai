@@ -14,6 +14,7 @@ Funciona com 10 provedores de IA, todos configuráveis pelo próprio terminal.
 | Linguagem | Go |
 | Interface (TUI) | [Bubble Tea v2](https://charm.land/bubbletea) + Bubbles + Lip Gloss + Glamour |
 | LLM | [anthropic-sdk-go](https://github.com/anthropics/anthropic-sdk-go) + [openai-go](https://github.com/openai/openai-go) (APIs compatíveis com OpenAI) |
+| Banco vetorial | PostgreSQL + [pgvector](https://github.com/pgvector/pgvector), via [pgx](https://github.com/jackc/pgx) |
 
 ## Como rodar
 
@@ -76,10 +77,27 @@ Variáveis de ambiente têm prioridade sobre o arquivo. Isso é útil em scripts
 O agente pode ler arquivos e listar pastas livremente. Escrever arquivos e rodar comandos
 sempre pede sua confirmação antes. Trocar de modelo com `/model` mantém a conversa.
 
+## Base de conhecimento (RAG)
+
+O agente guarda os documentos indexados no **PostgreSQL** com a extensão
+[pgvector](https://github.com/pgvector/pgvector) (busca por similaridade de vetores).
+
+1. Instale o PostgreSQL e o pgvector. No Linux/macOS há pacotes prontos (`apt install postgresql-17-pgvector`,
+   `brew install pgvector`); no Windows é preciso compilar, seguindo as
+   [instruções do pgvector](https://github.com/pgvector/pgvector#windows).
+2. Crie o banco: `CREATE DATABASE agente_ai;`
+
 ## Testes
 
 ```bash
 go test ./...
+```
+
+Os testes do banco são pulados se não houver um PostgreSQL configurado. Para rodá-los,
+aponte para um banco **só de testes** (as tabelas são apagadas a cada execução):
+
+```bash
+AGENTE_TEST_DATABASE_URL=postgres://postgres:senha@localhost:5432/agente_test go test ./...
 ```
 
 A cada push, o [GitHub Actions](https://github.com/iurisant/agente-ai/actions) verifica a formatação
@@ -99,3 +117,6 @@ Windows e macOS.
 - [x] Escolha de provedor, modelo e chave pelo terminal (`/model`, `/key`)
 - [x] Integração contínua com GitHub Actions
 - [ ] RAG com PostgreSQL + pgvector
+  - [x] Armazenamento de trechos e busca vetorial
+  - [ ] Embeddings e indexação de pastas (`/ingest`)
+  - [ ] Ferramenta `search_docs` com busca híbrida
