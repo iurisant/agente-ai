@@ -27,6 +27,21 @@ go run ./cmd/agente
 
 O modelo padrão é `claude-opus-5-5`. Para trocar, defina `AGENTE_MODEL` (ex.: `claude-sonnet-5-5`).
 
+## Uso
+
+| Tecla / comando | Ação |
+|---|---|
+| `Enter` | envia a mensagem |
+| `Esc` | interrompe a resposta em andamento |
+| `PgUp` / `PgDn` | rola o histórico |
+| `s` / `n` | aprova ou nega um pedido de permissão |
+| `/clear` | começa uma conversa nova |
+| `/help` | mostra a ajuda |
+| `/exit` ou `Ctrl+C` | sai |
+
+O agente pode ler arquivos e listar pastas livremente. Escrever arquivos e rodar comandos
+sempre pede sua confirmação antes.
+
 ## Testes
 
 ```bash
@@ -41,5 +56,5 @@ go test ./...
 - [x] Markdown, rolagem e indicador de carregamento
 - [x] Ferramentas (ler arquivos, listar diretórios) com loop de tool use
 - [x] Ferramentas com permissão (escrever arquivos, rodar comandos)
-- [ ] Interrupção com Esc e slash commands
+- [x] Interrupção com Esc e slash commands
 - [ ] RAG com PostgreSQL + pgvector

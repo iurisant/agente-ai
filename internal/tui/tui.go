@@ -8,6 +8,7 @@ package tui
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -40,8 +41,17 @@ const (
 	roleAssistant
 	roleTool   // chamada de ferramenta: "⏺ read_file(main.go)"
 	roleResult // resultado da ferramenta, resumido
+	roleNotice // aviso discreto, ex.: "interrompido"
 	roleError
 )
+
+const helpText = `**Comandos**
+
+- ` + "`/clear`" + ` começa uma conversa nova
+- ` + "`/help`" + ` mostra esta ajuda
+- ` + "`/exit`" + ` sai
+
+**Atalhos:** Enter envia · Esc interrompe a resposta · PgUp/PgDn rolam · Ctrl+C sai`
 
 // entry é um item do histórico exibido na tela.
 type entry struct {
@@ -68,6 +78,7 @@ type Model struct {
 
 	entries []entry
 	events  <-chan agent.Event       // canal do turno em andamento (nil quando ocioso)
+	cancel  context.CancelFunc       // interrompe o turno em andamento (nil quando ocioso)
 	pending *agent.PermissionRequest // pedido de permissão aguardando resposta (ou nil)
 	width   int
 	ready   bool // já recebemos o tamanho da janela?
@@ -121,7 +132,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, waitEvent(m.events) // continua ouvindo o canal
 
 	case runDoneMsg:
-		m.events = nil
+		m.events, m.cancel = nil, nil
 		m.refresh()
 		return m, nil
 
@@ -141,7 +152,17 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		switch msg.String() {
 		case "ctrl+c":
+			if m.cancel != nil {
+				m.cancel() // encerra a chamada à API e comandos em execução antes de sair
+			}
 			return m, tea.Quit
+		case "esc":
+			// Cancelar não para nada na hora: só avisa o contexto. O agente percebe,
+			// encerra o que estava fazendo e manda o Done, que fecha o turno normalmente.
+			if m.cancel != nil {
+				m.cancel()
+			}
+			return m, nil
 		case "pgup", "pgdown":
 			// Só estas teclas vão para o viewport; as demais são do campo de texto.
 			var cmd tea.Cmd
@@ -165,18 +186,46 @@ func (m Model) submit() (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	m.input.Reset()
+
+	if strings.HasPrefix(text, "/") {
+		return m.command(text)
+	}
+
 	m.entries = append(m.entries, entry{role: roleUser, text: text})
+
+	// WithCancel cria um contexto filho e a função que o cancela. O contexto vai
+	// para o agente, que o repassa para a API e para os comandos; a função fica
+	// com a TUI, que a chama quando o usuário aperta Esc.
+	ctx, cancel := context.WithCancel(context.Background())
 
 	// O agente roda numa goroutine separada e fala com a TUI pelo canal.
 	// O buffer de 64 deixa o agente adiantar alguns eventos sem esperar a tela.
 	ch := make(chan agent.Event, 64)
-	m.events = ch
-	go m.agent.Run(context.Background(), text, ch)
+	m.events, m.cancel = ch, cancel
+	go m.agent.Run(ctx, text, ch)
 
 	m.refresh()
 	m.viewport.GotoBottom() // ao enviar, sempre volta para o fim da conversa
 	// tea.Batch roda vários Cmds em paralelo: ouvir o canal e animar o spinner.
 	return m, tea.Batch(waitEvent(ch), m.spinner.Tick)
+}
+
+// command executa um slash command. Eles são tratados só na TUI e nunca vão para o modelo.
+func (m Model) command(text string) (tea.Model, tea.Cmd) {
+	switch text {
+	case "/exit", "/quit":
+		return m, tea.Quit
+	case "/clear":
+		m.agent.Reset() // seguro: submit só chega aqui quando não há turno em andamento
+		m.entries = nil
+	case "/help":
+		m.entries = append(m.entries, entry{role: roleAssistant, text: helpText, done: true})
+	default:
+		m.entries = append(m.entries, entry{role: roleError, text: "comando desconhecido: " + text + " (veja /help)"})
+	}
+	m.refresh()
+	m.viewport.GotoBottom()
+	return m, nil
 }
 
 // answerPermission trata a resposta ao pedido de permissão.
@@ -189,6 +238,9 @@ func (m Model) answerPermission(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		allowed = false
 	case "ctrl+c":
 		m.pending.Reply <- false // libera o agente antes de sair
+		if m.cancel != nil {
+			m.cancel()
+		}
 		return m, tea.Quit
 	default:
 		return m, nil // ignora outras teclas
@@ -256,7 +308,12 @@ func (m *Model) handleEvent(ev agent.Event) {
 		m.pending = &ev // a View passa a mostrar a pergunta [s/n]
 	case agent.Done:
 		m.finishAssistant()
-		if ev.Err != nil {
+		m.pending = nil // um pedido de permissão em aberto perde o sentido quando o turno acaba
+		switch {
+		case errors.Is(ev.Err, context.Canceled):
+			// Interromper não é um erro: mostramos só um aviso discreto.
+			m.entries = append(m.entries, entry{role: roleNotice, text: "interrompido"})
+		case ev.Err != nil:
 			m.entries = append(m.entries, entry{role: roleError, text: ev.Err.Error()})
 		}
 	}
@@ -294,6 +351,8 @@ func (m *Model) refresh() {
 				style = errorStyle
 			}
 			parts = append(parts, style.Render(wrap.Render(summarize(e.text))))
+		case roleNotice:
+			parts = append(parts, dimStyle.Render("· "+e.text))
 		case roleError:
 			parts = append(parts, errorStyle.Render(wrap.Render("✗ "+e.text)))
 		}
@@ -355,9 +414,9 @@ func (m Model) View() tea.View {
 			status = permStyle.Render(fmt.Sprintf("Permitir %s: %s ? [s/n]",
 				m.pending.Name, truncate(m.pending.Preview, m.width-30)))
 		case m.busy():
-			status = m.spinner.View() + dimStyle.Render(" pensando…")
+			status = m.spinner.View() + dimStyle.Render(" pensando… (esc para interromper)")
 		default:
-			status = dimStyle.Render("PgUp/PgDn rolam · ctrl+c sai")
+			status = dimStyle.Render("/help para comandos · PgUp/PgDn rolam · ctrl+c sai")
 		}
 		content = lipgloss.JoinVertical(lipgloss.Left,
 			header,

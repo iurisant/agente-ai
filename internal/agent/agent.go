@@ -90,6 +90,10 @@ Sistema operacional: %s`, workdir, runtime.GOOS),
 	return a
 }
 
+// Reset apaga o histórico e começa uma conversa nova.
+// Só deve ser chamado quando não há um Run em andamento.
+func (a *Agent) Reset() { a.messages = nil }
+
 // Run envia a mensagem do usuário e executa o loop do agente, transmitindo
 // tudo pelo canal out. Sempre termina com um evento Done e fecha o canal.
 //
@@ -101,6 +105,12 @@ func (a *Agent) Run(ctx context.Context, prompt string, out chan<- Event) {
 	a.messages = append(a.messages, anthropic.NewBetaUserMessage(anthropic.NewBetaTextBlock(prompt)))
 
 	err := a.loop(ctx, out)
+	if err != nil && ctx.Err() != nil {
+		// Se o contexto foi cancelado (Esc), o erro que chega pode vir embrulhado
+		// pelo SDK de várias formas. Padronizamos para context.Canceled, que a TUI
+		// reconhece e mostra como "interrompido" em vez de erro.
+		err = ctx.Err()
+	}
 	if err != nil {
 		// Volta o histórico ao estado anterior. Sem isso, um erro no meio do loop
 		// poderia deixar um pedido de ferramenta sem resposta, e a API rejeitaria
@@ -142,6 +152,11 @@ func (a *Agent) loop(ctx context.Context, out chan<- Event) error {
 				output, isErr := a.execute(ctx, use, out)
 				results = append(results, anthropic.NewBetaToolResultBlock(use.ID, output, isErr))
 			}
+		}
+		// Se o usuário interrompeu durante as ferramentas, paramos aqui
+		// em vez de fazer mais uma chamada à API.
+		if err := ctx.Err(); err != nil {
+			return err
 		}
 		a.messages = append(a.messages, anthropic.NewBetaUserMessage(results...))
 	}
