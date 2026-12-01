@@ -57,7 +57,8 @@ type Agent struct {
 
 // New cria um agente que usa o provedor e o modelo informados, trabalhando em workdir.
 // provider pode ser nil: nesse caso o agente só funciona depois de SetProvider.
-func New(provider llm.Provider, model, workdir string) *Agent {
+// extra são ferramentas adicionais às padrão (por exemplo, a search_docs).
+func New(provider llm.Provider, model, workdir string, extra ...tools.Tool) *Agent {
 	a := &Agent{
 		Model:    model,
 		provider: provider,
@@ -67,11 +68,16 @@ Responda em português, de forma direta. Use as ferramentas para inspecionar arq
 editar código e executar comandos quando isso ajudar. O usuário aprova cada escrita de
 arquivo e cada comando; se ele negar, não insista na mesma ação. Respostas em Markdown.
 
+O usuário pode ter uma base de conhecimento com documentos próprios. Quando a pergunta
+puder ser sobre a empresa, os projetos ou os documentos dele, use search_docs antes de
+responder, e cite as fontes (o nome do arquivo) de onde tirou cada informação. Se a busca
+não trouxer a resposta, diga que não encontrou nos documentos em vez de inventar.
+
 Diretório de trabalho: %s
 Sistema operacional: %s`, workdir, runtime.GOOS),
 	}
 
-	for _, t := range tools.Default(workdir) {
+	for _, t := range append(tools.Default(workdir), extra...) {
 		a.tools[t.Name] = t
 		a.specs = append(a.specs, llm.ToolSpec{
 			Name:        t.Name,

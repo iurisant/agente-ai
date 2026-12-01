@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
@@ -118,6 +119,58 @@ func TestPasteKey(t *testing.T) {
 	m = press(m, tea.KeyEnter)
 	if cfg.Keys["nvidia"] != "nvapi-colada" {
 		t.Errorf("chave salva = %q, esperado %q", cfg.Keys["nvidia"], "nvapi-colada")
+	}
+}
+
+// /embed abre o seletor, mostra só provedores com embeddings e salva o modelo escolhido.
+func TestEmbedFlow(t *testing.T) {
+	t.Setenv("NVIDIA_API_KEY", "")
+	cfg, err := config.Load(filepath.Join(t.TempDir(), "config.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Keys["nvidia"] = "nvapi-teste"
+	m := New(agent.New(fakeProvider{}, "modelo", t.TempDir()), cfg)
+	m.resize(100, 30)
+
+	m.input.SetValue("/embed")
+	m = press(m, tea.KeyEnter)
+	if m.mode != modeProvider {
+		t.Fatalf("/embed deveria abrir o seletor; mode = %v", m.mode)
+	}
+	for _, o := range m.picker.options {
+		if o.value == "anthropic" {
+			t.Error("a Anthropic não tem embeddings e não deveria aparecer")
+		}
+	}
+
+	// Já há chave da NVIDIA: vai direto buscar os modelos.
+	m = typeText(t, m, "nvidia")
+	m = press(m, tea.KeyEnter)
+	if m.mode != modeLoading {
+		t.Fatalf("deveria buscar os modelos; mode = %v", m.mode)
+	}
+
+	// A lista do provedor mistura modelos de conversa e de embedding.
+	next, _ := m.Update(modelsMsg{provider: fakeProvider{}, models: []string{
+		"meta/llama-3.3-70b-instruct", "nvidia/outro-embed-v1", "nvidia/llama-nemotron-embed-1b-v2",
+	}})
+	m = next.(Model)
+	var values []string
+	for _, o := range m.picker.filtered {
+		values = append(values, o.value)
+	}
+	if strings.Join(values, ",") != "nvidia/llama-nemotron-embed-1b-v2,nvidia/outro-embed-v1" {
+		t.Errorf("deveria listar só embeddings, com o recomendado primeiro: %v", values)
+	}
+
+	m = press(m, tea.KeyDown) // escolhe o segundo
+	m = press(m, tea.KeyEnter)
+	if cfg.Embedding.Provider != "nvidia" || cfg.Embedding.Model != "nvidia/outro-embed-v1" {
+		t.Errorf("embedding salvo incorreto: %+v", cfg.Embedding)
+	}
+	if m.agent.Model != "modelo" {
+		t.Errorf("escolher o embedding não deveria trocar o modelo de conversa: %q", m.agent.Model)
 	}
 }
 

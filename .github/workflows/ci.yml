@@ -60,7 +60,9 @@ jobs:
 
       - name: Testes com detector de race conditions
         # -race encontra acessos concorrentes inseguros entre goroutines.
-        run: go test -race ./...
+        # -p 1 roda um pacote por vez: rag e kb usam o mesmo banco de teste e
+        # apagam as tabelas, então não podem rodar ao mesmo tempo.
+        run: go test -race -p 1 ./...
 
   # Testes e build nos três sistemas operacionais.
   test:

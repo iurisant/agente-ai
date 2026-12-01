@@ -53,7 +53,7 @@ const helpText = `**Comandos**
 - ` + "`/key`" + ` salva a chave de API de um provedor
 - ` + "`/ingest [pasta]`" + ` indexa os arquivos de uma pasta na base de conhecimento
 - ` + "`/ingest --reset [pasta]`" + ` apaga a base e indexa de novo
-- ` + "`/embed [provedor] [modelo]`" + ` mostra ou troca o modelo de embedding
+- ` + "`/embed`" + ` escolhe o modelo de embedding (ou ` + "`/embed <provedor> <modelo>`" + `)
 - ` + "`/db [url]`" + ` mostra ou troca o banco PostgreSQL
 - ` + "`/clear`" + ` começa uma conversa nova
 - ` + "`/help`" + ` mostra esta ajuda
@@ -120,7 +120,7 @@ func New(a *agent.Agent, cfg *config.Config) Model {
 
 	m := Model{agent: a, input: ta, spinner: sp, cfg: cfg, keyInput: newKeyInput()}
 	if !a.Ready() {
-		m.startProviderPicker(false)
+		m.startProviderPicker(purposeChat)
 	}
 	return m
 }
@@ -301,9 +301,9 @@ func (m Model) command(text string) (tea.Model, tea.Cmd) {
 	case "/help":
 		m.entries = append(m.entries, entry{role: roleAssistant, text: helpText, done: true})
 	case "/model":
-		m.startProviderPicker(false)
+		m.startProviderPicker(purposeChat)
 	case "/key":
-		m.startProviderPicker(true)
+		m.startProviderPicker(purposeKey)
 	default:
 		m.entries = append(m.entries, entry{role: roleError, text: "comando desconhecido: " + text + " (veja /help)"})
 	}

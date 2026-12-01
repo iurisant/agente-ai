@@ -71,7 +71,7 @@ Variáveis de ambiente têm prioridade sobre o arquivo. Isso é útil em scripts
 | `/model` | escolhe o provedor e o modelo |
 | `/key` | salva a chave de API de um provedor |
 | `/ingest [--reset] [pasta]` | indexa os arquivos de uma pasta na base de conhecimento |
-| `/embed [provedor] [modelo]` | mostra ou troca o modelo de embedding |
+| `/embed` | escolhe o modelo de embedding (ou `/embed <provedor> <modelo>`) |
 | `/db [url]` | mostra ou troca o banco PostgreSQL |
 | `/clear` | começa uma conversa nova |
 | `/help` | mostra a ajuda |
@@ -90,6 +90,13 @@ O agente guarda os documentos indexados no **PostgreSQL** com a extensão
    [instruções do pgvector](https://github.com/pgvector/pgvector#windows).
 2. Crie o banco: `CREATE DATABASE agente_ai;`
 3. No app, indexe uma pasta: `/ingest ./docs`
+4. Pergunte algo sobre os documentos. O agente usa a ferramenta `search_docs` sozinho e cita as fontes.
+
+Para experimentar, há documentos fictícios em [`exemplos/docs`](exemplos/docs): rode `/ingest exemplos/docs`
+e pergunte, por exemplo, "com quanta antecedência preciso pedir férias?".
+
+A busca é **híbrida**: combina a busca vetorial (significado) com a busca full-text do PostgreSQL
+(palavras exatas, boa para siglas e nomes), usando *Reciprocal Rank Fusion*.
 
 Por padrão o app conecta em `postgres://postgres:postgres@localhost:5432/agente_ai`; troque com
 `/db <url>` ou com a variável `AGENTE_DATABASE_URL`.
@@ -99,13 +106,16 @@ embeddings, então o app usa outro provedor. Por padrão usa a NVIDIA (se houver
 
 | Provedor | Modelo padrão |
 |---|---|
-| `nvidia` | `nvidia/llama-3.2-nv-embedqa-1b-v2` |
+| `nvidia` | `nvidia/llama-nemotron-embed-1b-v2` |
 | `ollama` | `nomic-embed-text` (rode `ollama pull nomic-embed-text`) |
 | `openai` | `text-embedding-3-small` |
 | `google` | `gemini-embedding-001` |
 | `mistral` | `mistral-embed` |
 
-Troque com `/embed <provedor> [modelo]`. Ao trocar de modelo, reindexe com `/ingest --reset <pasta>`.
+Para escolher outro, digite `/embed`: abre um seletor de provedor e depois a lista de modelos de
+embedding do provedor (vinda da API), com o recomendado no topo. A escolha fica salva.
+Também dá para definir direto: `/embed <provedor> <modelo>`.
+Ao trocar de modelo, reindexe com `/ingest --reset <pasta>`.
 Rodar `/ingest` de novo só reprocessa os arquivos que mudaram.
 
 ## Testes
@@ -118,7 +128,7 @@ Os testes do banco são pulados se não houver um PostgreSQL configurado. Para r
 aponte para um banco **só de testes** (as tabelas são apagadas a cada execução):
 
 ```bash
-AGENTE_TEST_DATABASE_URL=postgres://postgres:senha@localhost:5432/agente_test go test ./...
+AGENTE_TEST_DATABASE_URL=postgres://postgres:senha@localhost:5432/agente_test go test -p 1 ./...
 ```
 
 A cada push, o [GitHub Actions](https://github.com/iurisant/agente-ai/actions) verifica a formatação
@@ -137,7 +147,7 @@ Windows e macOS.
 - [x] Múltiplos provedores de IA
 - [x] Escolha de provedor, modelo e chave pelo terminal (`/model`, `/key`)
 - [x] Integração contínua com GitHub Actions
-- [ ] RAG com PostgreSQL + pgvector
+- [x] RAG com PostgreSQL + pgvector
   - [x] Armazenamento de trechos e busca vetorial
   - [x] Embeddings e indexação de pastas (`/ingest`)
-  - [ ] Ferramenta `search_docs` com busca híbrida
+  - [x] Ferramenta `search_docs` com busca híbrida

@@ -11,6 +11,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
+	"agente-ai/internal/kb"
 	"agente-ai/internal/llm"
 	"agente-ai/internal/rag"
 )
@@ -35,38 +36,8 @@ func waitIngest(ch <-chan tea.Msg) tea.Cmd {
 	}
 }
 
-// embedder monta o gerador de embeddings a partir da configuração.
-// Sem nada configurado, usa a NVIDIA se houver chave, senão o Ollama local.
-func (m *Model) embedder() (rag.Embedder, string, error) {
-	providerID := m.cfg.Embedding.Provider
-	if providerID == "" {
-		providerID = "ollama"
-		if m.cfg.Key("nvidia", "NVIDIA_API_KEY") != "" {
-			providerID = "nvidia"
-		}
-	}
-	info, ok := llm.Lookup(providerID)
-	if !ok || info.BaseURL == "" {
-		return nil, "", fmt.Errorf("%s não oferece API de embeddings compatível; escolha outro com /embed", providerID)
-	}
-
-	model := m.cfg.Embedding.Model
-	if model == "" {
-		model = rag.DefaultEmbeddingModels[providerID]
-	}
-	if model == "" {
-		return nil, "", fmt.Errorf("informe o modelo de embedding: /embed %s <modelo>", providerID)
-	}
-
-	key := m.cfg.Key(info.ID, info.KeyEnv)
-	if info.NeedsKey() && key == "" {
-		return nil, "", fmt.Errorf("falta a chave do %s para os embeddings: use /key", info.Name)
-	}
-	if key == "" {
-		key = "sem-chave"
-	}
-	return rag.NewOpenAIEmbedder(info.BaseURL, key, model, info.ID == "nvidia"), info.Name + " · " + model, nil
-}
+// embedder monta o gerador de embeddings a partir da configuração (ver kb.Embedder).
+func (m *Model) embedder() (rag.Embedder, string, error) { return kb.Embedder(m.cfg) }
 
 // startIngest começa a indexar path em segundo plano.
 func (m Model) startIngest(path string, reset bool) (tea.Model, tea.Cmd) {
@@ -178,14 +149,12 @@ func (m Model) dbCommand(args []string) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-// embedCommand trata "/embed [provedor] [modelo]": sem argumento mostra o atual.
+// embedCommand trata "/embed [provedor] [modelo]".
+// Sem argumentos, abre o seletor (o mesmo fluxo do /model). Com argumentos,
+// define direto, o que é útil quando você já sabe o nome do modelo.
 func (m Model) embedCommand(args []string) (tea.Model, tea.Cmd) {
 	if len(args) == 0 {
-		if _, label, err := m.embedder(); err != nil {
-			m.fail(err.Error())
-		} else {
-			m.notice("embeddings: " + label + " (troque com /embed <provedor> [modelo])")
-		}
+		m.startProviderPicker(purposeEmbed)
 		return m, nil
 	}
 	info, ok := llm.Lookup(args[0])

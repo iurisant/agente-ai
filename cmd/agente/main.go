@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"os"
 
@@ -8,7 +9,9 @@ import (
 
 	"agente-ai/internal/agent"
 	"agente-ai/internal/config"
+	"agente-ai/internal/kb"
 	"agente-ai/internal/llm"
+	"agente-ai/internal/tools"
 	"agente-ai/internal/tui"
 )
 
@@ -37,8 +40,15 @@ func run() error {
 		return err
 	}
 
+	// A ferramenta search_docs lê a configuração a cada busca, então trocar o banco
+	// (/db) ou o modelo de embedding (/embed) vale na hora, sem reiniciar o app.
+	searchDocs := tools.SearchDocs(func(ctx context.Context, query string) (string, error) {
+		return kb.Search(ctx, cfg, query, 5)
+	})
+
 	provider, model := connect(cfg)
-	_, err = tea.NewProgram(tui.New(agent.New(provider, model, workdir), cfg)).Run()
+	a := agent.New(provider, model, workdir, searchDocs)
+	_, err = tea.NewProgram(tui.New(a, cfg)).Run()
 	return err
 }
 

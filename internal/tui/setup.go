@@ -9,12 +9,14 @@ import (
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
 
+	"agente-ai/internal/config"
 	"agente-ai/internal/llm"
+	"agente-ai/internal/rag"
 )
 
-// mode diz o que a tela está fazendo: conversando ou configurando o provedor.
+// mode diz o que a tela está fazendo: conversando ou configurando um provedor.
 //
-// O fluxo do /model é uma pequena máquina de estados:
+// O fluxo de configuração é uma pequena máquina de estados:
 //
 //	modeProvider ──► (falta chave?) ──► modeKey ──► modeLoading ──► modeModel ──► modeChat
 //	      └───────────── (já tem chave) ──────────────┘
@@ -30,6 +32,16 @@ const (
 	modeModel         // escolhendo o modelo
 )
 
+// purpose diz para que serve o fluxo de configuração aberto.
+// O mesmo fluxo atende três comandos; só o começo e o fim mudam.
+type purpose int
+
+const (
+	purposeChat  purpose = iota // /model: modelo de conversa
+	purposeKey                  // /key: só salvar a chave
+	purposeEmbed                // /embed: modelo de embedding da base de conhecimento
+)
+
 // modelsMsg chega quando a busca da lista de modelos termina.
 type modelsMsg struct {
 	provider llm.Provider
@@ -39,7 +51,7 @@ type modelsMsg struct {
 
 // setup guarda o estado do fluxo de configuração em andamento.
 type setup struct {
-	keyOnly  bool             // true no /key: depois de salvar a chave, volta para o chat
+	purpose  purpose
 	info     llm.ProviderInfo // provedor sendo configurado
 	provider llm.Provider     // conexão criada, aguardando a escolha do modelo
 }
@@ -53,24 +65,34 @@ func newKeyInput() textinput.Model {
 }
 
 // startProviderPicker abre a lista de provedores.
-func (m *Model) startProviderPicker(keyOnly bool) {
+func (m *Model) startProviderPicker(p purpose) {
 	var opts []option
-	for _, p := range llm.Providers {
+	for _, info := range llm.Providers {
+		// Para embeddings, só os provedores que têm API de embeddings.
+		if p == purposeEmbed && rag.DefaultEmbeddingModels[info.ID] == "" {
+			continue
+		}
 		status := dimStyle.Render("  sem chave")
 		switch {
-		case !p.NeedsKey():
+		case !info.NeedsKey():
 			status = dimStyle.Render("  não precisa de chave")
-		case m.cfg.Key(p.ID, p.KeyEnv) != "":
+		case m.cfg.Key(info.ID, info.KeyEnv) != "":
 			status = dimStyle.Render("  ✓ chave configurada")
 		}
-		opts = append(opts, option{label: p.Name + status, value: p.ID})
+		opts = append(opts, option{label: info.Name + status, value: info.ID})
 	}
 
 	title := "Escolha o provedor"
-	if keyOnly {
+	switch p {
+	case purposeKey:
 		title = "Para qual provedor é a chave?"
+	case purposeEmbed:
+		title = "Provedor de embeddings"
+		if _, label, err := m.embedder(); err == nil {
+			title += " (atual: " + label + ")"
+		}
 	}
-	m.setup = setup{keyOnly: keyOnly}
+	m.setup = setup{purpose: p}
 	m.picker = newPicker(title, opts, false)
 	m.mode = modeProvider
 }
@@ -93,8 +115,9 @@ func (m Model) updateSetup(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 		info, _ := llm.Lookup(id)
 		m.setup.info = info
+		keyOnly := m.setup.purpose == purposeKey
 		// Pede a chave no /key, ou quando o provedor precisa de uma e ela não existe.
-		if m.setup.keyOnly || (info.NeedsKey() && m.cfg.Key(info.ID, info.KeyEnv) == "") {
+		if keyOnly || (info.NeedsKey() && m.cfg.Key(info.ID, info.KeyEnv) == "") {
 			if !info.NeedsKey() {
 				m.mode = modeChat
 				m.notice(info.Name + " não precisa de chave")
@@ -119,7 +142,7 @@ func (m Model) updateSetup(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 				m.fail("não foi possível salvar a configuração: " + err.Error())
 				return m, nil
 			}
-			if m.setup.keyOnly {
+			if m.setup.purpose == purposeKey {
 				m.mode = modeChat
 				m.notice("chave do " + m.setup.info.Name + " salva em " + m.cfg.Path())
 				m.reconnectIfCurrent()
@@ -186,30 +209,79 @@ func (m *Model) handleModels(msg modelsMsg) {
 	}
 	m.setup.provider = msg.provider
 
+	models := msg.models
 	title := "Escolha o modelo do " + m.setup.info.Name
+	if m.setup.purpose == purposeEmbed {
+		models = embeddingModels(models, rag.DefaultEmbeddingModels[m.setup.info.ID])
+		title = "Escolha o modelo de embedding do " + m.setup.info.Name
+	}
 	if msg.err != nil {
 		// Sem a lista, ainda dá para digitar o nome do modelo manualmente.
 		m.fail("não foi possível listar os modelos: " + msg.err.Error())
 		title += " (digite o nome)"
 	}
-	opts := make([]option, len(msg.models))
-	for i, id := range msg.models {
-		opts[i] = option{label: id, value: id}
+
+	recommended := ""
+	if m.setup.purpose == purposeEmbed {
+		recommended = rag.DefaultEmbeddingModels[m.setup.info.ID]
+	}
+	opts := make([]option, len(models))
+	for i, id := range models {
+		label := id
+		if id == recommended {
+			label += dimStyle.Render("  (recomendado)")
+		}
+		opts[i] = option{label: label, value: id}
 	}
 	m.picker = newPicker(title, opts, true)
 	m.mode = modeModel
 }
 
+// embeddingModels separa os modelos de embedding da lista completa do provedor
+// (que mistura modelos de conversa, de imagem etc.). O recomendado vai para o topo.
+func embeddingModels(all []string, recommended string) []string {
+	var out []string
+	if recommended != "" {
+		out = append(out, recommended)
+	}
+	for _, id := range all {
+		if id != recommended && strings.Contains(strings.ToLower(id), "embed") {
+			out = append(out, id)
+		}
+	}
+	// Se o filtro não achou nada (ex.: Ollama com nomes livres), mostra tudo.
+	if len(out) <= 1 {
+		for _, id := range all {
+			if id != recommended {
+				out = append(out, id)
+			}
+		}
+	}
+	return out
+}
+
 // chooseModel aplica a escolha final e salva na configuração.
 func (m *Model) chooseModel(model string) {
-	m.agent.SetProvider(m.setup.provider, model)
-	m.cfg.Provider, m.cfg.Model = m.setup.info.ID, model
 	m.mode = modeChat
+	info := m.setup.info
+
+	if m.setup.purpose == purposeEmbed {
+		m.cfg.Embedding = config.Embedding{Provider: info.ID, Model: model}
+		if err := m.cfg.Save(); err != nil {
+			m.fail("não foi possível salvar a configuração: " + err.Error())
+			return
+		}
+		m.notice(fmt.Sprintf("embeddings: %s · %s. Se a base já tinha documentos, reindexe com /ingest --reset <pasta>", info.Name, model))
+		return
+	}
+
+	m.agent.SetProvider(m.setup.provider, model)
+	m.cfg.Provider, m.cfg.Model = info.ID, model
 	if err := m.cfg.Save(); err != nil {
 		m.fail("não foi possível salvar a configuração: " + err.Error())
 		return
 	}
-	m.notice(fmt.Sprintf("usando %s · %s", m.setup.info.Name, model))
+	m.notice(fmt.Sprintf("usando %s · %s", info.Name, model))
 }
 
 // reconnectIfCurrent recria a conexão quando a chave trocada é a do provedor em uso.

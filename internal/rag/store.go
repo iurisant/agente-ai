@@ -27,7 +27,8 @@ type Result struct {
 	Path     string
 	Index    int
 	Content  string
-	Distance float64 // distância de cosseno: 0 = idêntico, quanto menor mais parecido
+	Distance float64 // busca vetorial: distância de cosseno (0 = idêntico)
+	Score    float64 // busca híbrida: pontuação RRF (maior = mais relevante)
 }
 
 // Store é a conexão com o banco de documentos.
@@ -157,6 +158,68 @@ func (s *Store) SaveDocument(ctx context.Context, path, hash string, chunks []Ch
 		return err
 	}
 	return tx.Commit(ctx)
+}
+
+// Ready diz se a base já foi criada (se algum /ingest já rodou).
+func (s *Store) Ready(ctx context.Context) (bool, error) {
+	var exists bool
+	err := s.pool.QueryRow(ctx, `SELECT to_regclass('chunks') IS NOT NULL`).Scan(&exists)
+	return exists, err
+}
+
+// HybridSearch combina duas buscas e devolve os k trechos mais relevantes:
+//
+//   - vetorial (semântica): acha trechos com o mesmo SIGNIFICADO da pergunta,
+//     mesmo com outras palavras ("lembretes repetidos" ≈ "mensagens duplicadas");
+//   - full-text (palavras-chave): acha trechos com os TERMOS exatos da pergunta,
+//     ótima para nomes, siglas e códigos ("SEV-1", "goose", "NATS").
+//
+// Cada uma gera um ranking, e os dois são combinados com Reciprocal Rank Fusion:
+// cada trecho ganha 1/(60 + posição) em cada ranking onde aparece. Quem vai bem
+// nas duas buscas sobe; quem só aparece numa ainda entra. O 60 é a constante
+// usada no artigo original do RRF e suaviza a vantagem das primeiras posições.
+//
+// keywords são as palavras da pergunta (ver Keywords).
+func (s *Store) HybridSearch(ctx context.Context, query []float32, keywords []string, k int) ([]Result, error) {
+	const candidates = 20 // quantos trechos cada busca traz antes da fusão
+	rows, err := s.pool.Query(ctx, `
+		WITH semantic AS (
+			SELECT id, row_number() OVER (ORDER BY embedding <=> $1) AS rank
+			FROM chunks
+			ORDER BY embedding <=> $1
+			LIMIT $3
+		),
+		-- Cada palavra passa pelo phraseto_tsquery, que usa o mesmo parser da indexação
+		-- ("sev-1" vira 'sev' <-> '-1', igual ao texto indexado). As palavras são ligadas
+		-- por OU (|): com E, o trecho precisaria ter todas as palavras da pergunta.
+		keyword_query AS (
+			SELECT to_tsquery('simple', string_agg('(' || phraseto_tsquery('simple', t)::text || ')', ' | ')) AS q
+			FROM unnest($2::text[]) AS t
+			WHERE phraseto_tsquery('simple', t)::text <> ''
+		),
+		keyword AS (
+			SELECT c.id, row_number() OVER (ORDER BY ts_rank_cd(c.tsv, kq.q) DESC) AS rank
+			FROM chunks c, keyword_query kq
+			WHERE kq.q IS NOT NULL AND c.tsv @@ kq.q
+			ORDER BY ts_rank_cd(c.tsv, kq.q) DESC
+			LIMIT $3
+		)
+		SELECT d.path, c.chunk_index, c.content,
+		       COALESCE(1.0 / (60 + s.rank), 0) + COALESCE(1.0 / (60 + kw.rank), 0) AS score
+		FROM semantic s
+		FULL OUTER JOIN keyword kw ON kw.id = s.id
+		JOIN chunks c ON c.id = COALESCE(s.id, kw.id)
+		JOIN documents d ON d.id = c.document_id
+		ORDER BY score DESC
+		LIMIT $4`, pgvector.NewHalfVector(query), keywords, candidates, k)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (Result, error) {
+		var r Result
+		err := row.Scan(&r.Path, &r.Index, &r.Content, &r.Score)
+		return r, err
+	})
 }
 
 // Search devolve os k trechos mais parecidos com o vetor da pergunta.

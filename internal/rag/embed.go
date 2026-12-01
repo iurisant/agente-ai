@@ -2,6 +2,7 @@ package rag
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/openai/openai-go/v3"
@@ -25,7 +26,7 @@ type Embedder interface {
 // DefaultEmbeddingModels sugere um modelo de embedding por provedor.
 // A Anthropic não aparece porque não oferece API de embeddings.
 var DefaultEmbeddingModels = map[string]string{
-	"nvidia":  "nvidia/llama-3.2-nv-embedqa-1b-v2", // multilíngue, grátis no plano de desenvolvedor
+	"nvidia":  "nvidia/llama-nemotron-embed-1b-v2", // multilíngue, grátis no plano de desenvolvedor
 	"ollama":  "nomic-embed-text",                  // local: rode `ollama pull nomic-embed-text`
 	"openai":  "text-embedding-3-small",
 	"google":  "gemini-embedding-001",
@@ -64,6 +65,16 @@ func (e *OpenAIEmbedder) Embed(ctx context.Context, texts []string, kind InputTy
 		Input: openai.EmbeddingNewParamsInputUnion{OfArrayOfStrings: texts},
 	}, opts...)
 	if err != nil {
+		// errors.As procura, dentro do erro, um erro do tipo da API com o código HTTP.
+		var apiErr *openai.Error
+		if errors.As(err, &apiErr) {
+			switch apiErr.StatusCode {
+			case 404, 410: // 410 Gone = existia, mas foi removido
+				return nil, fmt.Errorf("o modelo de embedding %q não está disponível no provedor (HTTP %d): escolha outro com /embed <provedor> <modelo>", e.model, apiErr.StatusCode)
+			case 401, 403:
+				return nil, fmt.Errorf("chave recusada pelo provedor de embeddings (HTTP %d): confira com /key", apiErr.StatusCode)
+			}
+		}
 		return nil, err
 	}
 	if len(resp.Data) != len(texts) {
