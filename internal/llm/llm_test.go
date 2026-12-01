@@ -27,18 +27,15 @@ func TestProvidersRegistry(t *testing.T) {
 
 func TestConnectRequiresKey(t *testing.T) {
 	info, _ := Lookup("deepseek")
-	t.Setenv(info.KeyEnv, "") // t.Setenv restaura o valor original no fim do teste
-	if _, err := Connect(info); err == nil {
+	if _, err := Connect(info, ""); err == nil {
 		t.Error("esperava erro sem a chave")
 	}
-
-	t.Setenv(info.KeyEnv, "chave-de-teste")
-	if p, err := Connect(info); err != nil || p.Name() != "DeepSeek" {
+	if p, err := Connect(info, "chave-de-teste"); err != nil || p.Name() != "DeepSeek" {
 		t.Errorf("Connect = %v, %v", p, err)
 	}
 
 	ollama, _ := Lookup("ollama")
-	if _, err := Connect(ollama); err != nil {
+	if _, err := Connect(ollama, ""); err != nil {
 		t.Errorf("Ollama não deveria exigir chave: %v", err)
 	}
 }

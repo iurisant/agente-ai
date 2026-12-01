@@ -56,6 +56,7 @@ type Agent struct {
 }
 
 // New cria um agente que usa o provedor e o modelo informados, trabalhando em workdir.
+// provider pode ser nil: nesse caso o agente só funciona depois de SetProvider.
 func New(provider llm.Provider, model, workdir string) *Agent {
 	a := &Agent{
 		Model:    model,
@@ -83,7 +84,22 @@ Sistema operacional: %s`, workdir, runtime.GOOS),
 }
 
 // ProviderName devolve o nome do provedor em uso.
-func (a *Agent) ProviderName() string { return a.provider.Name() }
+func (a *Agent) ProviderName() string {
+	if a.provider == nil {
+		return "sem provedor"
+	}
+	return a.provider.Name()
+}
+
+// Ready diz se já há provedor e modelo configurados.
+func (a *Agent) Ready() bool { return a.provider != nil && a.Model != "" }
+
+// SetProvider troca o provedor e o modelo, mantendo o histórico da conversa.
+// Isso funciona porque o histórico está no formato neutro do pacote llm.
+// Só deve ser chamado quando não há um Run em andamento.
+func (a *Agent) SetProvider(p llm.Provider, model string) {
+	a.provider, a.Model = p, model
+}
 
 // Reset apaga o histórico e começa uma conversa nova.
 // Só deve ser chamado quando não há um Run em andamento.

@@ -34,6 +34,17 @@ func NewAnthropic(apiKey string) *Anthropic {
 
 func (p *Anthropic) Name() string { return "Anthropic" }
 
+// ListModels consulta a API de modelos. A Anthropic já devolve os mais recentes primeiro.
+func (p *Anthropic) ListModels(ctx context.Context) ([]string, error) {
+	var ids []string
+	// O AutoPager busca as próximas páginas sozinho enquanto iteramos.
+	iter := p.client.Models.ListAutoPaging(ctx, anthropic.ModelListParams{})
+	for iter.Next() {
+		ids = append(ids, iter.Current().ID)
+	}
+	return ids, iter.Err()
+}
+
 func (p *Anthropic) Stream(ctx context.Context, req Request, onText func(string)) (Response, error) {
 	params := anthropic.BetaMessageNewParams{
 		Model:     anthropic.Model(req.Model),

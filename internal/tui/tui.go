@@ -14,6 +14,7 @@ import (
 
 	"charm.land/bubbles/v2/spinner"
 	"charm.land/bubbles/v2/textarea"
+	"charm.land/bubbles/v2/textinput"
 	"charm.land/bubbles/v2/viewport"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/glamour/v2"
@@ -21,6 +22,7 @@ import (
 	"charm.land/lipgloss/v2"
 
 	"agente-ai/internal/agent"
+	"agente-ai/internal/config"
 )
 
 var (
@@ -47,6 +49,8 @@ const (
 
 const helpText = `**Comandos**
 
+- ` + "`/model`" + ` escolhe o provedor e o modelo de IA
+- ` + "`/key`" + ` salva a chave de API de um provedor
 - ` + "`/clear`" + ` começa uma conversa nova
 - ` + "`/help`" + ` mostra esta ajuda
 - ` + "`/exit`" + ` sai
@@ -82,10 +86,18 @@ type Model struct {
 	pending *agent.PermissionRequest // pedido de permissão aguardando resposta (ou nil)
 	width   int
 	ready   bool // já recebemos o tamanho da janela?
+
+	// Configuração de provedor/modelo (ver setup.go).
+	cfg      *config.Config
+	mode     mode
+	picker   picker
+	keyInput textinput.Model
+	setup    setup
 }
 
-// New cria o estado inicial.
-func New(a *agent.Agent) Model {
+// New cria o estado inicial. Se ainda não há provedor configurado,
+// a tela já abre no seletor de provedores.
+func New(a *agent.Agent, cfg *config.Config) Model {
 	ta := textarea.New()
 	ta.Placeholder = "Pergunte algo e aperte Enter…"
 	ta.Prompt = "> "
@@ -98,7 +110,23 @@ func New(a *agent.Agent) Model {
 	sp.Spinner = spinner.Dot
 	sp.Style = lipgloss.NewStyle().Foreground(accent)
 
-	return Model{agent: a, input: ta, spinner: sp}
+	m := Model{agent: a, input: ta, spinner: sp, cfg: cfg, keyInput: newKeyInput()}
+	if !a.Ready() {
+		m.startProviderPicker(false)
+	}
+	return m
+}
+
+// notice adiciona um aviso discreto ao histórico.
+func (m *Model) notice(text string) {
+	m.entries = append(m.entries, entry{role: roleNotice, text: text})
+	m.refresh()
+}
+
+// fail adiciona uma mensagem de erro ao histórico.
+func (m *Model) fail(text string) {
+	m.entries = append(m.entries, entry{role: roleError, text: text})
+	m.refresh()
 }
 
 // Init roda uma vez no início. Aqui só ligamos o cursor piscando.
@@ -136,9 +164,13 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.refresh()
 		return m, nil
 
+	case modelsMsg:
+		m.handleModels(msg)
+		return m, nil
+
 	case spinner.TickMsg:
-		// O spinner só anima enquanto houver resposta em andamento.
-		if !m.busy() {
+		// O spinner só anima enquanto há algo em andamento.
+		if !m.busy() && m.mode != modeLoading {
 			return m, nil
 		}
 		var cmd tea.Cmd
@@ -149,6 +181,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// Enquanto houver um pedido de permissão, o teclado serve só para respondê-lo.
 		if m.pending != nil {
 			return m.answerPermission(msg)
+		}
+		// Com a configuração aberta, as teclas vão para ela (exceto Ctrl+C).
+		if m.mode != modeChat && msg.String() != "ctrl+c" {
+			return m.updateSetup(msg)
 		}
 		switch msg.String() {
 		case "ctrl+c":
@@ -190,6 +226,10 @@ func (m Model) submit() (tea.Model, tea.Cmd) {
 	if strings.HasPrefix(text, "/") {
 		return m.command(text)
 	}
+	if !m.agent.Ready() {
+		m.fail("nenhum provedor configurado: use /model")
+		return m, nil
+	}
 
 	m.entries = append(m.entries, entry{role: roleUser, text: text})
 
@@ -220,6 +260,10 @@ func (m Model) command(text string) (tea.Model, tea.Cmd) {
 		m.entries = nil
 	case "/help":
 		m.entries = append(m.entries, entry{role: roleAssistant, text: helpText, done: true})
+	case "/model":
+		m.startProviderPicker(false)
+	case "/key":
+		m.startProviderPicker(true)
 	default:
 		m.entries = append(m.entries, entry{role: roleError, text: "comando desconhecido: " + text + " (veja /help)"})
 	}
@@ -408,8 +452,19 @@ func (m Model) View() tea.View {
 	content := "carregando…"
 	if m.ready {
 		header := headerStyle.Render("✻ agente-ai") + dimStyle.Render("  "+m.agent.ProviderName()+" · "+m.agent.Model)
+		// Durante a configuração, a área do histórico mostra o seletor ou o campo da chave.
+		body := m.viewport.View()
+		if m.mode != modeChat {
+			body = lipgloss.NewStyle().Height(m.viewport.Height()).MaxHeight(m.viewport.Height()).
+				Render(m.setupView(m.viewport.Height()))
+		}
+
 		var status string
 		switch {
+		case m.mode == modeProvider || m.mode == modeModel:
+			status = dimStyle.Render("digite para filtrar · ↑/↓ escolhem · Enter confirma · Esc cancela")
+		case m.mode != modeChat:
+			status = dimStyle.Render("Esc cancela")
 		case m.pending != nil:
 			status = permStyle.Render(fmt.Sprintf("Permitir %s: %s ? [s/n]",
 				m.pending.Name, truncate(m.pending.Preview, m.width-30)))
@@ -420,7 +475,7 @@ func (m Model) View() tea.View {
 		}
 		content = lipgloss.JoinVertical(lipgloss.Left,
 			header,
-			m.viewport.View(),
+			body,
 			status,
 			inputBorder.Render(m.input.View()),
 		)

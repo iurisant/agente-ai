@@ -2,7 +2,6 @@ package llm
 
 import (
 	"fmt"
-	"os"
 	"strings"
 )
 
@@ -51,20 +50,15 @@ func IDs() string {
 	return strings.Join(ids, ", ")
 }
 
-// Connect cria o Provider correspondente, lendo a chave da variável de ambiente.
-func Connect(info ProviderInfo) (Provider, error) {
-	key := ""
-	if info.NeedsKey() {
-		key = os.Getenv(info.KeyEnv)
-	}
-
+// Connect cria o Provider correspondente usando a chave informada.
+func Connect(info ProviderInfo, key string) (Provider, error) {
 	if info.ID == "anthropic" {
 		// Com a chave vazia, o SDK da Anthropic ainda tenta outras credenciais do
-		// ambiente, então não exigimos a variável aqui.
+		// ambiente, então não exigimos a chave aqui.
 		return NewAnthropic(key), nil
 	}
 	if info.NeedsKey() && key == "" {
-		return nil, fmt.Errorf("defina a variável de ambiente %s com a chave do %s", info.KeyEnv, info.Name)
+		return nil, fmt.Errorf("falta a chave do %s: use /key ou defina %s", info.Name, info.KeyEnv)
 	}
 	if key == "" {
 		key = "sem-chave" // o Ollama ignora a chave, mas o SDK exige uma

@@ -1,6 +1,7 @@
 # agente-ai
 
 Um agente de IA para o terminal, no estilo do Claude Code, escrito em **Go** com **Bubble Tea**.
+Funciona com 10 provedores de IA, todos configuráveis pelo próprio terminal.
 
 > 🚧 Em construção. O projeto está sendo desenvolvido em etapas; veja o roadmap abaixo.
 
@@ -14,45 +15,47 @@ Um agente de IA para o terminal, no estilo do Claude Code, escrito em **Go** com
 
 ## Como rodar
 
-Pré-requisitos: Go 1.27+ e uma chave da API da Anthropic ([platform.claude.com](https://platform.claude.com)).
+Pré-requisito: Go 1.27+.
 
 ```bash
-# Linux/macOS
-export ANTHROPIC_API_KEY="sk-ant-..."
-# Windows (PowerShell)
-$env:ANTHROPIC_API_KEY = "sk-ant-..."
-
 go run ./cmd/agente
 ```
 
-O modelo padrão é `claude-opus-5-5`. Para trocar, defina `AGENTE_MODEL` (ex.: `claude-sonnet-5-5`).
+Na primeira execução o app abre um seletor: escolha o provedor, cole a chave de API e escolha
+o modelo (a lista vem da API do provedor). A escolha fica salva e é usada nas próximas vezes.
+Para trocar depois, use `/model`.
 
 ## Provedores
 
-Escolha o provedor com `AGENTE_PROVIDER` e o modelo com `AGENTE_MODEL`:
-
-```bash
-# Linux/macOS
-AGENTE_PROVIDER=deepseek AGENTE_MODEL=deepseek-chat go run ./cmd/agente
-# Windows (PowerShell)
-$env:AGENTE_PROVIDER = "deepseek"; $env:AGENTE_MODEL = "deepseek-chat"; go run ./cmd/agente
-```
-
-| `AGENTE_PROVIDER` | Provedor | Variável da chave |
+| Provedor | ID | Variável de ambiente (opcional) |
 |---|---|---|
-| `anthropic` *(padrão)* | Anthropic | `ANTHROPIC_API_KEY` |
-| `openai` | OpenAI | `OPENAI_API_KEY` |
-| `google` | Google Gemini | `GEMINI_API_KEY` |
-| `nvidia` | NVIDIA | `NVIDIA_API_KEY` |
-| `kimi` | Kimi (Moonshot) | `MOONSHOT_API_KEY` |
-| `deepseek` | DeepSeek | `DEEPSEEK_API_KEY` |
-| `llama` | Llama (API da Meta) | `LLAMA_API_KEY` |
-| `ollama` | Llama local via [Ollama](https://ollama.com) | — |
-| `grok` | Grok (xAI) | `XAI_API_KEY` |
-| `mistral` | Mistral | `MISTRAL_API_KEY` |
+| Anthropic | `anthropic` | `ANTHROPIC_API_KEY` |
+| OpenAI | `openai` | `OPENAI_API_KEY` |
+| Google Gemini | `google` | `GEMINI_API_KEY` |
+| NVIDIA | `nvidia` | `NVIDIA_API_KEY` |
+| Kimi (Moonshot) | `kimi` | `MOONSHOT_API_KEY` |
+| DeepSeek | `deepseek` | `DEEPSEEK_API_KEY` |
+| Llama (API da Meta) | `llama` | `LLAMA_API_KEY` |
+| Llama local via [Ollama](https://ollama.com) | `ollama` | — (não precisa de chave) |
+| Grok (xAI) | `grok` | `XAI_API_KEY` |
+| Mistral | `mistral` | `MISTRAL_API_KEY` |
 
 A Anthropic usa o SDK nativo; os demais usam a API compatível com OpenAI de cada provedor.
 O agente depende de *tool calling*, então escolha um modelo que suporte ferramentas.
+
+### Onde a configuração fica salva
+
+As chaves e a última escolha de provedor/modelo ficam num arquivo **fora do projeto**,
+então nunca vão para o Git:
+
+| Sistema | Caminho |
+|---|---|
+| Windows | `%AppData%\agente-ai\config.json` |
+| Linux | `~/.config/agente-ai/config.json` |
+| macOS | `~/Library/Application Support/agente-ai/config.json` |
+
+Variáveis de ambiente têm prioridade sobre o arquivo. Isso é útil em scripts:
+`AGENTE_PROVIDER`, `AGENTE_MODEL` e as variáveis de chave da tabela acima.
 
 ## Uso
 
@@ -62,12 +65,14 @@ O agente depende de *tool calling*, então escolha um modelo que suporte ferrame
 | `Esc` | interrompe a resposta em andamento |
 | `PgUp` / `PgDn` | rola o histórico |
 | `s` / `n` | aprova ou nega um pedido de permissão |
+| `/model` | escolhe o provedor e o modelo |
+| `/key` | salva a chave de API de um provedor |
 | `/clear` | começa uma conversa nova |
 | `/help` | mostra a ajuda |
 | `/exit` ou `Ctrl+C` | sai |
 
 O agente pode ler arquivos e listar pastas livremente. Escrever arquivos e rodar comandos
-sempre pede sua confirmação antes.
+sempre pede sua confirmação antes. Trocar de modelo com `/model` mantém a conversa.
 
 ## Testes
 
@@ -85,5 +90,5 @@ go test ./...
 - [x] Ferramentas com permissão (escrever arquivos, rodar comandos)
 - [x] Interrupção com Esc e slash commands
 - [x] Múltiplos provedores de IA
-- [ ] Escolha de provedor, modelo e chave pelo terminal (`/model`, `/key`)
+- [x] Escolha de provedor, modelo e chave pelo terminal (`/model`, `/key`)
 - [ ] RAG com PostgreSQL + pgvector

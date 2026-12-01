@@ -1,0 +1,104 @@
+package tui
+
+import (
+	"context"
+	"path/filepath"
+	"testing"
+
+	tea "charm.land/bubbletea/v2"
+
+	"agente-ai/internal/agent"
+	"agente-ai/internal/config"
+	"agente-ai/internal/llm"
+)
+
+// fakeProvider é um provedor de mentira, para testar sem chamar nenhuma API.
+type fakeProvider struct{}
+
+func (fakeProvider) Name() string { return "Fake" }
+func (fakeProvider) Stream(context.Context, llm.Request, func(string)) (llm.Response, error) {
+	return llm.Response{}, nil
+}
+func (fakeProvider) ListModels(context.Context) ([]string, error) { return nil, nil }
+
+// typeText simula a digitação de um texto, tecla por tecla.
+func typeText(t *testing.T, m Model, text string) Model {
+	t.Helper()
+	for _, r := range text {
+		next, _ := m.Update(tea.KeyPressMsg{Code: r, Text: string(r)})
+		m = next.(Model)
+	}
+	return m
+}
+
+func press(m Model, code rune) Model {
+	next, _ := m.Update(tea.KeyPressMsg{Code: code})
+	return next.(Model)
+}
+
+// Simula o fluxo completo do /model na primeira execução:
+// escolher o provedor → digitar a chave → escolher o modelo.
+func TestSetupFlow(t *testing.T) {
+	t.Setenv("NVIDIA_API_KEY", "") // garante que a chave não venha do ambiente
+	cfg, err := config.Load(filepath.Join(t.TempDir(), "config.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	m := New(agent.New(nil, "", t.TempDir()), cfg)
+	m.resize(100, 30)
+	if m.mode != modeProvider {
+		t.Fatalf("sem provedor configurado, deveria abrir o seletor; mode = %v", m.mode)
+	}
+
+	// Filtra por "nvi" e confirma: como não há chave, deve pedir a chave.
+	m = typeText(t, m, "nvi")
+	if len(m.picker.filtered) != 1 {
+		t.Fatalf("filtro deveria deixar só a NVIDIA, sobrou %v", m.picker.filtered)
+	}
+	m = press(m, tea.KeyEnter)
+	if m.mode != modeKey {
+		t.Fatalf("deveria pedir a chave; mode = %v", m.mode)
+	}
+
+	// Digita a chave e confirma: salva e começa a buscar os modelos.
+	m = typeText(t, m, "nvapi-teste")
+	m = press(m, tea.KeyEnter)
+	if m.mode != modeLoading {
+		t.Fatalf("deveria buscar os modelos; mode = %v", m.mode)
+	}
+	if cfg.Keys["nvidia"] != "nvapi-teste" {
+		t.Errorf("chave não foi salva: %v", cfg.Keys)
+	}
+
+	// Simula a resposta da API com a lista de modelos e escolhe um pelo filtro.
+	next, _ := m.Update(modelsMsg{provider: fakeProvider{}, models: []string{"meta/llama-a", "meta/llama-b"}})
+	m = next.(Model)
+	m = typeText(t, m, "-b")
+	m = press(m, tea.KeyEnter)
+
+	if m.mode != modeChat || !m.agent.Ready() || m.agent.Model != "meta/llama-b" {
+		t.Fatalf("configuração não aplicada: mode=%v pronto=%v modelo=%q", m.mode, m.agent.Ready(), m.agent.Model)
+	}
+
+	// A escolha precisa sobreviver a um reinício do app.
+	saved, err := config.Load(cfg.Path())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved.Provider != "nvidia" || saved.Model != "meta/llama-b" || saved.Keys["nvidia"] != "nvapi-teste" {
+		t.Errorf("arquivo salvo incorreto: %+v", saved)
+	}
+}
+
+// Quando a lista não vem, o usuário ainda pode digitar o nome do modelo.
+func TestPickerCustomValue(t *testing.T) {
+	p := newPicker("modelos", nil, true)
+	for _, r := range "meu-modelo" {
+		p, _, _ = p.update(tea.KeyPressMsg{Code: r, Text: string(r)})
+	}
+	_, value, chosen := p.update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if !chosen || value != "meu-modelo" {
+		t.Errorf("esperava escolher o texto digitado, veio %q (chosen=%v)", value, chosen)
+	}
+}

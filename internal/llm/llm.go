@@ -87,4 +87,7 @@ type Provider interface {
 	// Stream faz uma chamada em streaming. Cada pedaço de texto é entregue a onText
 	// assim que chega; no fim, devolve a mensagem completa.
 	Stream(ctx context.Context, req Request, onText func(string)) (Response, error)
+
+	// ListModels devolve os IDs dos modelos disponíveis para a chave em uso.
+	ListModels(ctx context.Context) ([]string, error)
 }

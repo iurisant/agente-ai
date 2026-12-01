@@ -4,6 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"sort"
+	"strings"
 
 	"github.com/openai/openai-go/v3"
 	"github.com/openai/openai-go/v3/option"
@@ -34,6 +37,21 @@ func NewOpenAICompat(name, baseURL, apiKey string) *OpenAICompat {
 
 func (p *OpenAICompat) Name() string { return p.name }
 
+// ListModels consulta o endpoint /models do provedor e devolve os IDs em ordem alfabética.
+func (p *OpenAICompat) ListModels(ctx context.Context) ([]string, error) {
+	var ids []string
+	iter := p.client.Models.ListAutoPaging(ctx)
+	for iter.Next() {
+		// O Gemini devolve "models/gemini-..."; o prefixo não é usado nas chamadas.
+		ids = append(ids, strings.TrimPrefix(iter.Current().ID, "models/"))
+	}
+	if err := iter.Err(); err != nil {
+		return nil, err
+	}
+	sort.Strings(ids)
+	return ids, nil
+}
+
 func (p *OpenAICompat) Stream(ctx context.Context, req Request, onText func(string)) (Response, error) {
 	params := openai.ChatCompletionNewParams{
 		Model:    shared.ChatModel(req.Model),
@@ -63,13 +81,18 @@ func (p *OpenAICompat) Stream(ctx context.Context, req Request, onText func(stri
 
 	choice := acc.Choices[0]
 	out := Message{Role: RoleAssistant, Text: choice.Message.Content}
-	for _, tc := range choice.Message.ToolCalls {
+	for i, tc := range choice.Message.ToolCalls {
 		args := tc.Function.Arguments
 		if args == "" {
 			args = "{}" // alguns provedores mandam vazio quando a ferramenta não tem parâmetros
 		}
+		id := tc.ID
+		if id == "" {
+			// Nem todo provedor gera IDs, mas o resultado precisa apontar para a chamada.
+			id = fmt.Sprintf("call_%d", i)
+		}
 		out.ToolCalls = append(out.ToolCalls, ToolCall{
-			ID:    tc.ID,
+			ID:    id,
 			Name:  tc.Function.Name,
 			Input: json.RawMessage(args),
 		})
