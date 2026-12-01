@@ -168,6 +168,17 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.handleModels(msg)
 		return m, nil
 
+	case tea.PasteMsg:
+		// Colar (Ctrl+V ou botão direito) não gera teclas: o terminal entrega o texto
+		// inteiro numa única PasteMsg. Ela precisa ir para quem está ativo na tela,
+		// senão cairia no campo do chat mesmo com a configuração aberta.
+		if m.mode != modeChat {
+			return m.pasteSetup(msg)
+		}
+		if m.pending != nil {
+			return m, nil // durante um pedido de permissão, colar não faz nada
+		}
+
 	case spinner.TickMsg:
 		// O spinner só anima enquanto há algo em andamento.
 		if !m.busy() && m.mode != modeLoading {

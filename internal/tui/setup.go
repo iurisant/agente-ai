@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"charm.land/bubbles/v2/textinput"
@@ -107,7 +108,7 @@ func (m Model) updateSetup(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 
 	case modeKey:
 		if msg.String() == "enter" {
-			key := m.keyInput.Value()
+			key := strings.TrimSpace(m.keyInput.Value())
 			if key == "" {
 				return m, nil
 			}
@@ -138,6 +139,23 @@ func (m Model) updateSetup(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.chooseModel(model)
 		}
 		return m, nil
+	}
+	return m, nil
+}
+
+// pasteSetup trata texto colado enquanto a configuração está aberta.
+func (m Model) pasteSetup(msg tea.PasteMsg) (tea.Model, tea.Cmd) {
+	// Chaves copiadas de sites costumam vir com espaço ou quebra de linha no fim.
+	text := strings.TrimSpace(msg.Content)
+
+	switch m.mode {
+	case modeKey:
+		m.keyInput.SetValue(text)
+		m.keyInput.CursorEnd()
+	case modeProvider, modeModel:
+		// Colar no seletor funciona como digitar no filtro.
+		m.picker.filter += text
+		m.picker.applyFilter()
 	}
 	return m, nil
 }

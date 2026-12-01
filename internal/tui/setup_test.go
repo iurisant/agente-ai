@@ -91,6 +91,36 @@ func TestSetupFlow(t *testing.T) {
 	}
 }
 
+// Colar a chave precisa ir para o campo da chave, não para o chat.
+func TestPasteKey(t *testing.T) {
+	t.Setenv("NVIDIA_API_KEY", "")
+	cfg, err := config.Load(filepath.Join(t.TempDir(), "config.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := New(agent.New(nil, "", t.TempDir()), cfg)
+	m.resize(100, 30)
+
+	// Colar também funciona no filtro do seletor.
+	next, _ := m.Update(tea.PasteMsg{Content: "nvidia"})
+	m = next.(Model)
+	m = press(m, tea.KeyEnter)
+	if m.mode != modeKey {
+		t.Fatalf("deveria pedir a chave; mode = %v", m.mode)
+	}
+
+	// A chave colada vem com quebra de linha no fim, como acontece ao copiar de sites.
+	next, _ = m.Update(tea.PasteMsg{Content: "nvapi-colada\n"})
+	m = next.(Model)
+	if m.input.Value() != "" {
+		t.Errorf("a chave vazou para o campo do chat: %q", m.input.Value())
+	}
+	m = press(m, tea.KeyEnter)
+	if cfg.Keys["nvidia"] != "nvapi-colada" {
+		t.Errorf("chave salva = %q, esperado %q", cfg.Keys["nvidia"], "nvapi-colada")
+	}
+}
+
 // Quando a lista não vem, o usuário ainda pode digitar o nome do modelo.
 func TestPickerCustomValue(t *testing.T) {
 	p := newPicker("modelos", nil, true)
