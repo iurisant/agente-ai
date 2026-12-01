@@ -40,6 +40,6 @@ go test ./...
 - [x] Respostas em streaming
 - [x] Markdown, rolagem e indicador de carregamento
 - [x] Ferramentas (ler arquivos, listar diretórios) com loop de tool use
-- [ ] Ferramentas com permissão (escrever arquivos, rodar comandos)
+- [x] Ferramentas com permissão (escrever arquivos, rodar comandos)
 - [ ] Interrupção com Esc e slash commands
 - [ ] RAG com PostgreSQL + pgvector

@@ -29,6 +29,7 @@ var (
 	userStyle   = lipgloss.NewStyle().Bold(true)
 	errorStyle  = lipgloss.NewStyle().Foreground(lipgloss.Color("#F7768E"))
 	toolStyle   = lipgloss.NewStyle().Foreground(lipgloss.Color("#7AA2F7"))
+	permStyle   = lipgloss.NewStyle().Foreground(lipgloss.Color("#E0AF68")).Bold(true)
 	inputBorder = lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(lipgloss.Color("240"))
 )
 
@@ -66,7 +67,8 @@ type Model struct {
 	renderer *glamour.TermRenderer // converte markdown em texto colorido
 
 	entries []entry
-	events  <-chan agent.Event // canal do turno em andamento (nil quando ocioso)
+	events  <-chan agent.Event       // canal do turno em andamento (nil quando ocioso)
+	pending *agent.PermissionRequest // pedido de permissão aguardando resposta (ou nil)
 	width   int
 	ready   bool // já recebemos o tamanho da janela?
 }
@@ -133,6 +135,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, cmd
 
 	case tea.KeyPressMsg:
+		// Enquanto houver um pedido de permissão, o teclado serve só para respondê-lo.
+		if m.pending != nil {
+			return m.answerPermission(msg)
+		}
 		switch msg.String() {
 		case "ctrl+c":
 			return m, tea.Quit
@@ -171,6 +177,36 @@ func (m Model) submit() (tea.Model, tea.Cmd) {
 	m.viewport.GotoBottom() // ao enviar, sempre volta para o fim da conversa
 	// tea.Batch roda vários Cmds em paralelo: ouvir o canal e animar o spinner.
 	return m, tea.Batch(waitEvent(ch), m.spinner.Tick)
+}
+
+// answerPermission trata a resposta ao pedido de permissão.
+func (m Model) answerPermission(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	var allowed bool
+	switch strings.ToLower(msg.String()) {
+	case "s", "y", "enter":
+		allowed = true
+	case "n", "esc":
+		allowed = false
+	case "ctrl+c":
+		m.pending.Reply <- false // libera o agente antes de sair
+		return m, tea.Quit
+	default:
+		return m, nil // ignora outras teclas
+	}
+	// Manda a resposta pelo canal; o agente, parado no select, segue em frente.
+	m.pending.Reply <- allowed
+	m.pending = nil
+	return m, nil
+}
+
+// truncate corta s em n caracteres, para caber numa linha.
+func truncate(s string, n int) string {
+	s = strings.ReplaceAll(s, "\n", " ")
+	n = max(n, 10)
+	if r := []rune(s); len(r) > n {
+		return string(r[:n-1]) + "…"
+	}
+	return s
 }
 
 // resize ajusta os componentes ao novo tamanho do terminal.
@@ -216,6 +252,8 @@ func (m *Model) handleEvent(ev agent.Event) {
 		m.entries = append(m.entries, entry{role: roleTool, text: fmt.Sprintf("%s(%s)", ev.Name, ev.Preview)})
 	case agent.ToolResult:
 		m.entries = append(m.entries, entry{role: roleResult, text: ev.Output, isError: ev.IsError})
+	case agent.PermissionRequest:
+		m.pending = &ev // a View passa a mostrar a pergunta [s/n]
 	case agent.Done:
 		m.finishAssistant()
 		if ev.Err != nil {
@@ -311,9 +349,15 @@ func (m Model) View() tea.View {
 	content := "carregando…"
 	if m.ready {
 		header := headerStyle.Render("✻ agente-ai") + dimStyle.Render("  "+m.agent.Model)
-		status := dimStyle.Render("PgUp/PgDn rolam · ctrl+c sai")
-		if m.busy() {
+		var status string
+		switch {
+		case m.pending != nil:
+			status = permStyle.Render(fmt.Sprintf("Permitir %s: %s ? [s/n]",
+				m.pending.Name, truncate(m.pending.Preview, m.width-30)))
+		case m.busy():
 			status = m.spinner.View() + dimStyle.Render(" pensando…")
+		default:
+			status = dimStyle.Render("PgUp/PgDn rolam · ctrl+c sai")
 		}
 		content = lipgloss.JoinVertical(lipgloss.Left,
 			header,

@@ -14,13 +14,22 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
+	"time"
 )
 
-// maxReadBytes limita quanto de um arquivo vai para o modelo, para não estourar o contexto.
-const maxReadBytes = 100_000
+const (
+	// maxReadBytes limita quanto de um arquivo vai para o modelo, para não estourar o contexto.
+	maxReadBytes = 100_000
+	// maxOutputChars limita a saída de um comando pelo mesmo motivo.
+	maxOutputChars = 30_000
+	// commandTimeout mata comandos que travam (um servidor que nunca termina, por exemplo).
+	commandTimeout = 2 * time.Minute
+)
 
 // Tool descreve uma ferramenta: o schema enviado ao modelo e a função que a executa.
 type Tool struct {
@@ -28,6 +37,10 @@ type Tool struct {
 	Description string
 	Properties  map[string]any // propriedades do JSON Schema do input
 	Required    []string
+
+	// NeedsPermission faz o agente pedir confirmação ao usuário antes de executar.
+	// Vale para tudo que altera o sistema: escrever arquivos, rodar comandos.
+	NeedsPermission bool
 
 	// Preview resume a chamada em uma linha para exibir na tela.
 	Preview func(raw json.RawMessage) string
@@ -104,6 +117,83 @@ func Default(workdir string) []Tool {
 						fmt.Sprintf("\n\n[arquivo truncado: mostrando %d de %d bytes]", maxReadBytes, len(data)), nil
 				}
 				return string(data), nil
+			},
+		},
+		{
+			Name:            "write_file",
+			Description:     "Cria ou sobrescreve um arquivo com o conteúdo informado. Pede confirmação ao usuário.",
+			NeedsPermission: true,
+			Properties: map[string]any{
+				"path":    map[string]any{"type": "string", "description": "Caminho do arquivo"},
+				"content": map[string]any{"type": "string", "description": "Conteúdo completo do arquivo"},
+			},
+			Required: []string{"path", "content"},
+			Preview: func(raw json.RawMessage) string {
+				return fmt.Sprintf("%s (%d bytes)", field(raw, "path"), len(field(raw, "content")))
+			},
+			Run: func(_ context.Context, raw json.RawMessage) (string, error) {
+				var in struct {
+					Path    string `json:"path"`
+					Content string `json:"content"`
+				}
+				// Só "path" é obrigatório não-vazio: criar um arquivo vazio é válido.
+				if err := decode(raw, &in, "path"); err != nil {
+					return "", err
+				}
+				p := resolve(in.Path)
+				if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+					return "", err
+				}
+				if err := os.WriteFile(p, []byte(in.Content), 0o644); err != nil {
+					return "", err
+				}
+				return fmt.Sprintf("arquivo escrito: %s (%d bytes)", p, len(in.Content)), nil
+			},
+		},
+		{
+			Name: "run_command",
+			Description: "Executa um comando de shell no diretório de trabalho e retorna stdout+stderr. " +
+				"No Windows roda via cmd.exe; nos demais sistemas via sh. Pede confirmação ao usuário.",
+			NeedsPermission: true,
+			Properties: map[string]any{
+				"command": map[string]any{"type": "string", "description": "Comando a executar"},
+			},
+			Required: []string{"command"},
+			Preview:  func(raw json.RawMessage) string { return field(raw, "command") },
+			Run: func(ctx context.Context, raw json.RawMessage) (string, error) {
+				var in struct {
+					Command string `json:"command"`
+				}
+				if err := decode(raw, &in, "command"); err != nil {
+					return "", err
+				}
+
+				// Um contexto com prazo: se o comando passar do tempo, ele é encerrado.
+				ctx, cancel := context.WithTimeout(ctx, commandTimeout)
+				defer cancel()
+
+				var cmd *exec.Cmd
+				if runtime.GOOS == "windows" {
+					cmd = exec.CommandContext(ctx, "cmd", "/C", in.Command)
+				} else {
+					cmd = exec.CommandContext(ctx, "sh", "-c", in.Command)
+				}
+				cmd.Dir = workdir
+
+				out, err := cmd.CombinedOutput() // stdout e stderr juntos, na ordem em que saíram
+				text := string(out)
+				if len(text) > maxOutputChars {
+					text = text[:maxOutputChars] + fmt.Sprintf("\n[saída truncada: %d caracteres no total]", len(out))
+				}
+				if err != nil {
+					// Código de saída diferente de zero: devolvemos a saída junto,
+					// porque ela costuma explicar o erro (ex.: mensagem do compilador).
+					return "", fmt.Errorf("%w\n%s", err, text)
+				}
+				if strings.TrimSpace(text) == "" {
+					return "(sem saída)", nil
+				}
+				return text, nil
 			},
 		},
 	}

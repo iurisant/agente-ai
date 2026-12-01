@@ -29,13 +29,22 @@ type ToolResult struct {
 	IsError      bool
 }
 
+// PermissionRequest pede ao usuário que aprove uma ferramenta.
+// A interface responde mandando true ou false no canal Reply,
+// e o agente fica parado esperando essa resposta.
+type PermissionRequest struct {
+	Name, Preview string
+	Reply         chan<- bool
+}
+
 // Done avisa que o turno acabou. Err é nil quando deu tudo certo.
 type Done struct{ Err error }
 
-func (TextDelta) isEvent()  {}
-func (ToolCall) isEvent()   {}
-func (ToolResult) isEvent() {}
-func (Done) isEvent()       {}
+func (TextDelta) isEvent()         {}
+func (ToolCall) isEvent()          {}
+func (ToolResult) isEvent()        {}
+func (PermissionRequest) isEvent() {}
+func (Done) isEvent()              {}
 
 // Agent mantém o cliente da API, as ferramentas e o histórico da conversa.
 type Agent struct {
@@ -56,8 +65,9 @@ func New(model, workdir string) *Agent {
 		client: anthropic.NewClient(),
 		tools:  map[string]tools.Tool{},
 		system: fmt.Sprintf(`Você é um assistente de programação que roda no terminal do usuário.
-Responda em português, de forma direta. Use as ferramentas para inspecionar arquivos
-quando isso ajudar a responder com precisão. Respostas em Markdown.
+Responda em português, de forma direta. Use as ferramentas para inspecionar arquivos,
+editar código e executar comandos quando isso ajudar. O usuário aprova cada escrita de
+arquivo e cada comando; se ele negar, não insista na mesma ação. Respostas em Markdown.
 
 Diretório de trabalho: %s
 Sistema operacional: %s`, workdir, runtime.GOOS),
@@ -176,16 +186,37 @@ func (a *Agent) execute(ctx context.Context, use anthropic.BetaToolUseBlock, out
 	}
 
 	raw := json.RawMessage(use.JSON.Input.Raw())
-	out <- ToolCall{Name: use.Name, Preview: tool.Preview(raw)}
+	preview := tool.Preview(raw)
+	out <- ToolCall{Name: use.Name, Preview: preview}
 
-	output, isErr := "", false
-	result, err := tool.Run(ctx, raw)
-	if err != nil {
-		output, isErr = err.Error(), true
-	} else {
-		output = result
+	// finish emite o resultado para a tela e o devolve para o loop.
+	finish := func(output string, isErr bool) (string, bool) {
+		out <- ToolResult{Name: use.Name, Output: output, IsError: isErr}
+		return output, isErr
 	}
 
-	out <- ToolResult{Name: use.Name, Output: output, IsError: isErr}
-	return output, isErr
+	if tool.NeedsPermission {
+		// Canal com buffer de 1: a TUI consegue responder sem ficar bloqueada,
+		// mesmo que o agente já tenha desistido de esperar.
+		reply := make(chan bool, 1)
+		out <- PermissionRequest{Name: use.Name, Preview: preview, Reply: reply}
+
+		// select espera o que acontecer primeiro: a resposta do usuário
+		// ou o cancelamento do contexto (usado na próxima etapa, com o Esc).
+		select {
+		case allowed := <-reply:
+			if !allowed {
+				// A negação volta para o modelo como resultado, e ele se adapta.
+				return finish("o usuário negou a execução desta ferramenta", true)
+			}
+		case <-ctx.Done():
+			return finish("cancelado pelo usuário", true)
+		}
+	}
+
+	result, err := tool.Run(ctx, raw)
+	if err != nil {
+		return finish(err.Error(), true)
+	}
+	return finish(result, false)
 }
