@@ -9,7 +9,7 @@ Um agente de IA para o terminal, no estilo do Claude Code, escrito em **Go** com
 | Camada | Tecnologia |
 |---|---|
 | Linguagem | Go |
-| Interface (TUI) | [Bubble Tea v2](https://charm.land/bubbletea) + Bubbles + Lip Gloss |
+| Interface (TUI) | [Bubble Tea v2](https://charm.land/bubbletea) + Bubbles + Lip Gloss + Glamour |
 | LLM | Claude via [anthropic-sdk-go](https://github.com/anthropics/anthropic-sdk-go) |
 
 ## Como rodar
@@ -32,7 +32,7 @@ O modelo padrão é `claude-opus-5-5`. Para trocar, defina `AGENTE_MODEL` (ex.: 
 - [x] TUI básica com Bubble Tea
 - [x] Integração com o Claude
 - [x] Respostas em streaming
-- [ ] Markdown, rolagem e indicador de carregamento
+- [x] Markdown, rolagem e indicador de carregamento
 - [ ] Ferramentas (ler arquivos, listar diretórios) com loop de tool use
 - [ ] Ferramentas com permissão (escrever arquivos, rodar comandos)
 - [ ] Interrupção com Esc e slash commands

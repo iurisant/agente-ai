@@ -10,15 +10,20 @@ import (
 	"context"
 	"strings"
 
+	"charm.land/bubbles/v2/spinner"
 	"charm.land/bubbles/v2/textarea"
+	"charm.land/bubbles/v2/viewport"
 	tea "charm.land/bubbletea/v2"
+	"charm.land/glamour/v2"
+	"charm.land/glamour/v2/styles"
 	"charm.land/lipgloss/v2"
 
 	"agente-ai/internal/agent"
 )
 
 var (
-	headerStyle = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#D97757"))
+	accent      = lipgloss.Color("#D97757")
+	headerStyle = lipgloss.NewStyle().Bold(true).Foreground(accent)
 	dimStyle    = lipgloss.NewStyle().Foreground(lipgloss.Color("241"))
 	userStyle   = lipgloss.NewStyle().Bold(true)
 	errorStyle  = lipgloss.NewStyle().Foreground(lipgloss.Color("#F7768E"))
@@ -35,8 +40,10 @@ const (
 
 // entry é um item do histórico exibido na tela.
 type entry struct {
-	role role
-	text string
+	role     role
+	text     string
+	done     bool   // a resposta terminou de chegar?
+	rendered string // cache do markdown já renderizado (só quando done)
 }
 
 // Mensagens internas que chegam no Update.
@@ -47,12 +54,16 @@ type (
 
 // Model guarda todo o estado da interface.
 type Model struct {
-	agent   *agent.Agent
-	input   textarea.Model
+	agent    *agent.Agent
+	input    textarea.Model
+	viewport viewport.Model        // área rolável com o histórico
+	spinner  spinner.Model         // animação enquanto o Claude responde
+	renderer *glamour.TermRenderer // converte markdown em texto colorido
+
 	entries []entry
 	events  <-chan agent.Event // canal do turno em andamento (nil quando ocioso)
 	width   int
-	height  int
+	ready   bool // já recebemos o tamanho da janela?
 }
 
 // New cria o estado inicial.
@@ -65,7 +76,11 @@ func New(a *agent.Agent) Model {
 	ta.KeyMap.InsertNewline.SetEnabled(false) // Enter envia em vez de quebrar linha
 	ta.Focus()
 
-	return Model{agent: a, input: ta}
+	sp := spinner.New()
+	sp.Spinner = spinner.Dot
+	sp.Style = lipgloss.NewStyle().Foreground(accent)
+
+	return Model{agent: a, input: ta, spinner: sp}
 }
 
 // Init roda uma vez no início. Aqui só ligamos o cursor piscando.
@@ -90,36 +105,39 @@ func waitEvent(ch <-chan agent.Event) tea.Cmd {
 func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
-		m.width, m.height = msg.Width, msg.Height
-		m.input.SetWidth(msg.Width - 2)
+		m.resize(msg.Width, msg.Height)
 		return m, nil
 
 	case eventMsg:
 		m.handleEvent(msg.ev)
+		m.refresh()
 		return m, waitEvent(m.events) // continua ouvindo o canal
 
 	case runDoneMsg:
 		m.events = nil
+		m.refresh()
 		return m, nil
+
+	case spinner.TickMsg:
+		// O spinner só anima enquanto houver resposta em andamento.
+		if !m.busy() {
+			return m, nil
+		}
+		var cmd tea.Cmd
+		m.spinner, cmd = m.spinner.Update(msg)
+		return m, cmd
 
 	case tea.KeyPressMsg:
 		switch msg.String() {
 		case "ctrl+c":
 			return m, tea.Quit
+		case "pgup", "pgdown":
+			// Só estas teclas vão para o viewport; as demais são do campo de texto.
+			var cmd tea.Cmd
+			m.viewport, cmd = m.viewport.Update(msg)
+			return m, cmd
 		case "enter":
-			text := strings.TrimSpace(m.input.Value())
-			if text == "" || m.busy() {
-				return m, nil
-			}
-			m.input.Reset()
-			m.entries = append(m.entries, entry{role: roleUser, text: text})
-
-			// O agente roda numa goroutine separada e fala com a TUI pelo canal.
-			// O buffer de 64 deixa o agente adiantar alguns eventos sem esperar a tela.
-			ch := make(chan agent.Event, 64)
-			m.events = ch
-			go m.agent.Run(context.Background(), text, ch)
-			return m, waitEvent(ch)
+			return m.submit()
 		}
 	}
 
@@ -129,56 +147,136 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, cmd
 }
 
+// submit envia o texto digitado para o agente.
+func (m Model) submit() (tea.Model, tea.Cmd) {
+	text := strings.TrimSpace(m.input.Value())
+	if text == "" || m.busy() {
+		return m, nil
+	}
+	m.input.Reset()
+	m.entries = append(m.entries, entry{role: roleUser, text: text})
+
+	// O agente roda numa goroutine separada e fala com a TUI pelo canal.
+	// O buffer de 64 deixa o agente adiantar alguns eventos sem esperar a tela.
+	ch := make(chan agent.Event, 64)
+	m.events = ch
+	go m.agent.Run(context.Background(), text, ch)
+
+	m.refresh()
+	m.viewport.GotoBottom() // ao enviar, sempre volta para o fim da conversa
+	// tea.Batch roda vários Cmds em paralelo: ouvir o canal e animar o spinner.
+	return m, tea.Batch(waitEvent(ch), m.spinner.Tick)
+}
+
+// resize ajusta os componentes ao novo tamanho do terminal.
+func (m *Model) resize(width, height int) {
+	m.width = width
+	m.input.SetWidth(width - 2)
+
+	// Altura do histórico = tela - cabeçalho - linha de status - input (com borda).
+	vpHeight := max(height-1-1-(m.input.Height()+2), 3)
+	if !m.ready {
+		m.viewport = viewport.New(viewport.WithWidth(width), viewport.WithHeight(vpHeight))
+		m.ready = true
+	} else {
+		m.viewport.SetWidth(width)
+		m.viewport.SetHeight(vpHeight)
+	}
+
+	// O renderer quebra linhas numa largura fixa, então é recriado a cada resize
+	// e o cache de markdown já renderizado é descartado.
+	m.renderer, _ = glamour.NewTermRenderer(
+		glamour.WithStandardStyle(styles.DarkStyle),
+		glamour.WithWordWrap(max(width-4, 20)),
+	)
+	for i := range m.entries {
+		m.entries[i].rendered = ""
+	}
+	m.refresh()
+}
+
 // handleEvent aplica um evento do agente ao estado da tela.
 func (m *Model) handleEvent(ev agent.Event) {
 	switch ev := ev.(type) {
 	case agent.TextDelta:
-		// Se a última entrada já é a resposta em andamento, emenda o texto nela.
-		if n := len(m.entries); n > 0 && m.entries[n-1].role == roleAssistant {
+		// Se a última entrada é a resposta em andamento, emenda o texto nela.
+		if n := len(m.entries); n > 0 && m.entries[n-1].role == roleAssistant && !m.entries[n-1].done {
 			m.entries[n-1].text += ev.Text
 		} else {
 			m.entries = append(m.entries, entry{role: roleAssistant, text: ev.Text})
 		}
 	case agent.Done:
+		if n := len(m.entries); n > 0 && m.entries[n-1].role == roleAssistant {
+			m.entries[n-1].done = true // a partir de agora ela é renderizada como markdown
+		}
 		if ev.Err != nil {
 			m.entries = append(m.entries, entry{role: roleError, text: ev.Err.Error()})
 		}
 	}
 }
 
-// View desenha a tela a partir do estado. Nunca altera o estado.
-func (m Model) View() tea.View {
-	header := headerStyle.Render("✻ agente-ai") + dimStyle.Render("  "+m.agent.Model+" · ctrl+c para sair")
-
-	status := ""
-	if m.busy() {
-		status = dimStyle.Render("pensando…")
+// refresh remonta o conteúdo do viewport a partir das entradas.
+func (m *Model) refresh() {
+	if !m.ready {
+		return
 	}
-	input := inputBorder.Render(m.input.View())
+	// Se o usuário rolou para cima para ler algo, não o puxamos de volta para baixo.
+	follow := m.viewport.AtBottom()
 
+	wrap := lipgloss.NewStyle().Width(max(m.width-2, 10))
 	var parts []string
-	for _, e := range m.entries {
+	for i := range m.entries {
+		e := &m.entries[i]
 		switch e.role {
 		case roleUser:
-			parts = append(parts, userStyle.Render("> "+e.text))
+			parts = append(parts, userStyle.Render(wrap.Render("> "+e.text)))
 		case roleAssistant:
-			parts = append(parts, e.text)
+			parts = append(parts, m.renderAssistant(e, wrap))
 		case roleError:
-			parts = append(parts, errorStyle.Render("✗ "+e.text))
+			parts = append(parts, errorStyle.Render(wrap.Render("✗ "+e.text)))
 		}
 	}
-	// Quebra as linhas longas na largura da tela; linha em branco entre entradas.
-	wrapped := lipgloss.NewStyle().Width(max(m.width, 10)).Render(strings.Join(parts, "\n\n"))
-
-	// Mostra só as últimas linhas que cabem entre o cabeçalho e o input.
-	available := max(m.height-lipgloss.Height(header)-lipgloss.Height(input)-1, 0)
-	lines := strings.Split(wrapped, "\n")
-	if len(lines) > available {
-		lines = lines[len(lines)-available:]
+	m.viewport.SetContent(strings.Join(parts, "\n\n"))
+	if follow {
+		m.viewport.GotoBottom()
 	}
-	body := lipgloss.NewStyle().Height(available).Render(strings.Join(lines, "\n"))
+}
 
-	v := tea.NewView(lipgloss.JoinVertical(lipgloss.Left, header, body, status, input))
+// renderAssistant mostra texto cru enquanto a resposta chega e markdown quando termina.
+// Renderizar markdown a cada pedaço seria lento e faria a tela "pular", já que um
+// bloco de código ou uma tabela só ficam corretos quando estão completos.
+func (m *Model) renderAssistant(e *entry, wrap lipgloss.Style) string {
+	if !e.done || m.renderer == nil {
+		return wrap.Render(e.text)
+	}
+	if e.rendered == "" {
+		out, err := m.renderer.Render(e.text)
+		if err != nil {
+			out = e.text
+		}
+		e.rendered = strings.Trim(out, "\n")
+	}
+	return e.rendered
+}
+
+// View desenha a tela a partir do estado. Nunca altera o estado.
+func (m Model) View() tea.View {
+	content := "carregando…"
+	if m.ready {
+		header := headerStyle.Render("✻ agente-ai") + dimStyle.Render("  "+m.agent.Model)
+		status := dimStyle.Render("PgUp/PgDn rolam · ctrl+c sai")
+		if m.busy() {
+			status = m.spinner.View() + dimStyle.Render(" pensando…")
+		}
+		content = lipgloss.JoinVertical(lipgloss.Left,
+			header,
+			m.viewport.View(),
+			status,
+			inputBorder.Render(m.input.View()),
+		)
+	}
+
+	v := tea.NewView(content)
 	v.AltScreen = true // ocupa a tela inteira, como o vim ou o Claude Code
 	return v
 }
