@@ -12,6 +12,9 @@ import (
 	"github.com/pgvector/pgvector-go"
 )
 
+// ErrDimensionMismatch indica que a base foi criada com outro modelo de embedding.
+var ErrDimensionMismatch = errors.New("a base foi criada com outro modelo de embedding")
+
 // Chunk é um trecho de documento pronto para ser guardado.
 type Chunk struct {
 	Index     int       // posição do trecho dentro do documento
@@ -72,7 +75,8 @@ func (s *Store) Migrate(ctx context.Context, dims int) error {
 	case err != nil:
 		return err
 	case current != dims:
-		return fmt.Errorf("a base foi criada com vetores de %d dimensões e o modelo atual gera %d: use Reset e indexe de novo", current, dims)
+		// %w "embrulha" o erro sentinela: quem chamar pode testá-lo com errors.Is.
+		return fmt.Errorf("%w (vetores de %d dimensões; o modelo atual gera %d)", ErrDimensionMismatch, current, dims)
 	}
 
 	_, err = s.pool.Exec(ctx, fmt.Sprintf(`
@@ -88,14 +92,17 @@ func (s *Store) Migrate(ctx context.Context, dims int) error {
 			document_id bigint NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
 			chunk_index int    NOT NULL,
 			content     text   NOT NULL,
-			embedding   vector(%d) NOT NULL,
+			-- halfvec guarda cada número com meia precisão (16 bits). Ocupa metade do
+			-- espaço e o índice HNSW aceita até 4000 dimensões (o tipo vector aceita 2000,
+			-- e alguns modelos, como o da NVIDIA, geram 2048).
+			embedding   halfvec(%d) NOT NULL,
 			-- Coluna gerada para a busca por palavras (full-text), usada na busca híbrida.
 			tsv tsvector GENERATED ALWAYS AS (to_tsvector('simple', content)) STORED
 		);
 
 		-- HNSW: índice de vizinhos aproximados. Sem ele, cada busca compararia
 		-- o vetor da pergunta com TODOS os trechos.
-		CREATE INDEX IF NOT EXISTS chunks_embedding_idx ON chunks USING hnsw (embedding vector_cosine_ops);
+		CREATE INDEX IF NOT EXISTS chunks_embedding_idx ON chunks USING hnsw (embedding halfvec_cosine_ops);
 		CREATE INDEX IF NOT EXISTS chunks_tsv_idx ON chunks USING gin (tsv);`, dims))
 	return err
 }
@@ -143,7 +150,7 @@ func (s *Store) SaveDocument(ctx context.Context, path, hash string, chunks []Ch
 	for _, c := range chunks {
 		batch.Queue(
 			`INSERT INTO chunks (document_id, chunk_index, content, embedding) VALUES ($1, $2, $3, $4)`,
-			docID, c.Index, c.Content, pgvector.NewVector(c.Embedding),
+			docID, c.Index, c.Content, pgvector.NewHalfVector(c.Embedding),
 		)
 	}
 	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
@@ -159,7 +166,7 @@ func (s *Store) Search(ctx context.Context, query []float32, k int) ([]Result, e
 		SELECT d.path, c.chunk_index, c.content, c.embedding <=> $1 AS distance
 		FROM chunks c JOIN documents d ON d.id = c.document_id
 		ORDER BY distance
-		LIMIT $2`, pgvector.NewVector(query), k)
+		LIMIT $2`, pgvector.NewHalfVector(query), k)
 	if err != nil {
 		return nil, err
 	}

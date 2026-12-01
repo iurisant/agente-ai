@@ -70,6 +70,9 @@ Variáveis de ambiente têm prioridade sobre o arquivo. Isso é útil em scripts
 | `s` / `n` | aprova ou nega um pedido de permissão |
 | `/model` | escolhe o provedor e o modelo |
 | `/key` | salva a chave de API de um provedor |
+| `/ingest [--reset] [pasta]` | indexa os arquivos de uma pasta na base de conhecimento |
+| `/embed [provedor] [modelo]` | mostra ou troca o modelo de embedding |
+| `/db [url]` | mostra ou troca o banco PostgreSQL |
 | `/clear` | começa uma conversa nova |
 | `/help` | mostra a ajuda |
 | `/exit` ou `Ctrl+C` | sai |
@@ -86,6 +89,24 @@ O agente guarda os documentos indexados no **PostgreSQL** com a extensão
    `brew install pgvector`); no Windows é preciso compilar, seguindo as
    [instruções do pgvector](https://github.com/pgvector/pgvector#windows).
 2. Crie o banco: `CREATE DATABASE agente_ai;`
+3. No app, indexe uma pasta: `/ingest ./docs`
+
+Por padrão o app conecta em `postgres://postgres:postgres@localhost:5432/agente_ai`; troque com
+`/db <url>` ou com a variável `AGENTE_DATABASE_URL`.
+
+**Embeddings** (o texto vira vetor para a busca por significado): a Anthropic não oferece API de
+embeddings, então o app usa outro provedor. Por padrão usa a NVIDIA (se houver chave) ou o Ollama local.
+
+| Provedor | Modelo padrão |
+|---|---|
+| `nvidia` | `nvidia/llama-3.2-nv-embedqa-1b-v2` |
+| `ollama` | `nomic-embed-text` (rode `ollama pull nomic-embed-text`) |
+| `openai` | `text-embedding-3-small` |
+| `google` | `gemini-embedding-001` |
+| `mistral` | `mistral-embed` |
+
+Troque com `/embed <provedor> [modelo]`. Ao trocar de modelo, reindexe com `/ingest --reset <pasta>`.
+Rodar `/ingest` de novo só reprocessa os arquivos que mudaram.
 
 ## Testes
 
@@ -118,5 +139,5 @@ Windows e macOS.
 - [x] Integração contínua com GitHub Actions
 - [ ] RAG com PostgreSQL + pgvector
   - [x] Armazenamento de trechos e busca vetorial
-  - [ ] Embeddings e indexação de pastas (`/ingest`)
+  - [x] Embeddings e indexação de pastas (`/ingest`)
   - [ ] Ferramenta `search_docs` com busca híbrida

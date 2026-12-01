@@ -2,6 +2,7 @@ package rag
 
 import (
 	"context"
+	"errors"
 	"os"
 	"testing"
 )
@@ -94,7 +95,7 @@ func TestSaveReplacesDocument(t *testing.T) {
 
 func TestMigrateRejectsOtherDimensions(t *testing.T) {
 	s := openTestStore(t, 3)
-	if err := s.Migrate(context.Background(), 1024); err == nil {
-		t.Error("esperava erro ao trocar o tamanho dos vetores")
+	if err := s.Migrate(context.Background(), 1024); !errors.Is(err, ErrDimensionMismatch) {
+		t.Errorf("esperava ErrDimensionMismatch, veio %v", err)
 	}
 }

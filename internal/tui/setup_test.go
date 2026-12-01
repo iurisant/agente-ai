@@ -121,6 +121,14 @@ func TestPasteKey(t *testing.T) {
 	}
 }
 
+// A senha do banco nunca deve aparecer na tela.
+func TestMaskURL(t *testing.T) {
+	got := maskURL("postgres://postgres:segredo@localhost:5432/agente_ai")
+	if got != "postgres://postgres:****@localhost:5432/agente_ai" {
+		t.Errorf("maskURL = %q", got)
+	}
+}
+
 // Quando a lista não vem, o usuário ainda pode digitar o nome do modelo.
 func TestPickerCustomValue(t *testing.T) {
 	p := newPicker("modelos", nil, true)

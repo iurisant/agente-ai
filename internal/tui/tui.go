@@ -51,6 +51,10 @@ const helpText = `**Comandos**
 
 - ` + "`/model`" + ` escolhe o provedor e o modelo de IA
 - ` + "`/key`" + ` salva a chave de API de um provedor
+- ` + "`/ingest [pasta]`" + ` indexa os arquivos de uma pasta na base de conhecimento
+- ` + "`/ingest --reset [pasta]`" + ` apaga a base e indexa de novo
+- ` + "`/embed [provedor] [modelo]`" + ` mostra ou troca o modelo de embedding
+- ` + "`/db [url]`" + ` mostra ou troca o banco PostgreSQL
 - ` + "`/clear`" + ` começa uma conversa nova
 - ` + "`/help`" + ` mostra esta ajuda
 - ` + "`/exit`" + ` sai
@@ -86,6 +90,10 @@ type Model struct {
 	pending *agent.PermissionRequest // pedido de permissão aguardando resposta (ou nil)
 	width   int
 	ready   bool // já recebemos o tamanho da janela?
+
+	// Indexação da base de conhecimento (ver ingest.go).
+	ingest        <-chan tea.Msg // canal da indexação em andamento (nil quando ociosa)
+	progressEntry int            // entrada do histórico que mostra o andamento
 
 	// Configuração de provedor/modelo (ver setup.go).
 	cfg      *config.Config
@@ -132,7 +140,8 @@ func (m *Model) fail(text string) {
 // Init roda uma vez no início. Aqui só ligamos o cursor piscando.
 func (m Model) Init() tea.Cmd { return textarea.Blink }
 
-func (m Model) busy() bool { return m.events != nil }
+// busy diz se há algo em andamento: uma resposta do agente ou uma indexação.
+func (m Model) busy() bool { return m.events != nil || m.ingest != nil }
 
 // waitEvent devolve um Cmd que espera o PRÓXIMO evento do canal.
 // Cada evento recebido no Update agenda outro waitEvent, formando um laço
@@ -166,6 +175,14 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case modelsMsg:
 		m.handleModels(msg)
+		return m, nil
+
+	case ingestProgressMsg:
+		m.handleIngest(msg)
+		return m, waitIngest(m.ingest) // continua ouvindo o canal da indexação
+
+	case ingestDoneMsg:
+		m.handleIngest(msg)
 		return m, nil
 
 	case tea.PasteMsg:
@@ -263,6 +280,18 @@ func (m Model) submit() (tea.Model, tea.Cmd) {
 
 // command executa um slash command. Eles são tratados só na TUI e nunca vão para o modelo.
 func (m Model) command(text string) (tea.Model, tea.Cmd) {
+	// strings.Fields separa por espaços: "/ingest ./docs" vira ["/ingest", "./docs"].
+	fields := strings.Fields(text)
+	args := fields[1:]
+	switch fields[0] {
+	case "/ingest":
+		return m.ingestCommand(args)
+	case "/db":
+		return m.dbCommand(args)
+	case "/embed":
+		return m.embedCommand(args)
+	}
+
 	switch text {
 	case "/exit", "/quit":
 		return m, tea.Quit
@@ -480,7 +509,11 @@ func (m Model) View() tea.View {
 			status = permStyle.Render(fmt.Sprintf("Permitir %s: %s ? [s/n]",
 				m.pending.Name, truncate(m.pending.Preview, m.width-30)))
 		case m.busy():
-			status = m.spinner.View() + dimStyle.Render(" pensando… (esc para interromper)")
+			doing := " pensando…"
+			if m.ingest != nil {
+				doing = " indexando…"
+			}
+			status = m.spinner.View() + dimStyle.Render(doing+" (esc para interromper)")
 		default:
 			status = dimStyle.Render("/help para comandos · PgUp/PgDn rolam · ctrl+c sai")
 		}

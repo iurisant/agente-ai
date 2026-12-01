@@ -17,13 +17,38 @@ import (
 	"path/filepath"
 )
 
+// DefaultDatabaseURL é o banco usado se nada for configurado: o PostgreSQL local
+// com o usuário e a senha padrão de instalação.
+const DefaultDatabaseURL = "postgres://postgres:postgres@localhost:5432/agente_ai"
+
 // Config é o conteúdo do arquivo de configuração.
 type Config struct {
 	Provider string            `json:"provider,omitempty"`
 	Model    string            `json:"model,omitempty"`
 	Keys     map[string]string `json:"keys,omitempty"` // chave de API por ID de provedor
 
+	// Base de conhecimento (RAG).
+	DatabaseURL string    `json:"database_url,omitempty"`
+	Embedding   Embedding `json:"embedding,omitzero"`
+
 	path string // onde o arquivo é salvo (não vai para o JSON: campo minúsculo)
+}
+
+// Embedding é o provedor e o modelo usados para gerar os vetores dos documentos.
+type Embedding struct {
+	Provider string `json:"provider,omitempty"`
+	Model    string `json:"model,omitempty"`
+}
+
+// DBURL devolve a connection string do banco: variável de ambiente, arquivo ou padrão.
+func (c *Config) DBURL() string {
+	if v := os.Getenv("AGENTE_DATABASE_URL"); v != "" {
+		return v
+	}
+	if c.DatabaseURL != "" {
+		return c.DatabaseURL
+	}
+	return DefaultDatabaseURL
 }
 
 // DefaultPath devolve o caminho padrão do arquivo de configuração.
