@@ -31,7 +31,7 @@ O modelo padrão é `claude-opus-5-5`. Para trocar, defina `AGENTE_MODEL` (ex.: 
 
 - [x] TUI básica com Bubble Tea
 - [x] Integração com o Claude
-- [ ] Respostas em streaming
+- [x] Respostas em streaming
 - [ ] Markdown, rolagem e indicador de carregamento
 - [ ] Ferramentas (ler arquivos, listar diretórios) com loop de tool use
 - [ ] Ferramentas com permissão (escrever arquivos, rodar comandos)

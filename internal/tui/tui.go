@@ -25,20 +25,34 @@ var (
 	inputBorder = lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(lipgloss.Color("240"))
 )
 
-// replyMsg é a mensagem que chega no Update quando o Claude termina de responder.
-type replyMsg struct {
+type role int
+
+const (
+	roleUser role = iota
+	roleAssistant
+	roleError
+)
+
+// entry é um item do histórico exibido na tela.
+type entry struct {
+	role role
 	text string
-	err  error
 }
+
+// Mensagens internas que chegam no Update.
+type (
+	eventMsg   struct{ ev agent.Event } // um evento vindo do agente
+	runDoneMsg struct{}                 // o canal do agente foi fechado
+)
 
 // Model guarda todo o estado da interface.
 type Model struct {
-	agent    *agent.Agent
-	input    textarea.Model
-	messages []string
-	busy     bool // true enquanto espera a resposta do Claude
-	width    int
-	height   int
+	agent   *agent.Agent
+	input   textarea.Model
+	entries []entry
+	events  <-chan agent.Event // canal do turno em andamento (nil quando ocioso)
+	width   int
+	height  int
 }
 
 // New cria o estado inicial.
@@ -57,13 +71,18 @@ func New(a *agent.Agent) Model {
 // Init roda uma vez no início. Aqui só ligamos o cursor piscando.
 func (m Model) Init() tea.Cmd { return textarea.Blink }
 
-// ask devolve um Cmd: uma função que o Bubble Tea executa em segundo plano.
-// Quando ela termina, o valor retornado (replyMsg) é entregue ao Update.
-// Assim a chamada à API, que demora segundos, não trava a interface.
-func ask(a *agent.Agent, prompt string) tea.Cmd {
+func (m Model) busy() bool { return m.events != nil }
+
+// waitEvent devolve um Cmd que espera o PRÓXIMO evento do canal.
+// Cada evento recebido no Update agenda outro waitEvent, formando um laço
+// que só termina quando o agente fecha o canal.
+func waitEvent(ch <-chan agent.Event) tea.Cmd {
 	return func() tea.Msg {
-		text, err := a.Send(context.Background(), prompt)
-		return replyMsg{text: text, err: err}
+		ev, ok := <-ch
+		if !ok {
+			return runDoneMsg{}
+		}
+		return eventMsg{ev}
 	}
 }
 
@@ -75,13 +94,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.input.SetWidth(msg.Width - 2)
 		return m, nil
 
-	case replyMsg:
-		m.busy = false
-		if msg.err != nil {
-			m.messages = append(m.messages, errorStyle.Render("✗ "+msg.err.Error()), "")
-		} else {
-			m.messages = append(m.messages, msg.text, "")
-		}
+	case eventMsg:
+		m.handleEvent(msg.ev)
+		return m, waitEvent(m.events) // continua ouvindo o canal
+
+	case runDoneMsg:
+		m.events = nil
 		return m, nil
 
 	case tea.KeyPressMsg:
@@ -90,13 +108,18 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, tea.Quit
 		case "enter":
 			text := strings.TrimSpace(m.input.Value())
-			if text == "" || m.busy {
+			if text == "" || m.busy() {
 				return m, nil
 			}
 			m.input.Reset()
-			m.messages = append(m.messages, userStyle.Render("> "+text), "")
-			m.busy = true
-			return m, ask(m.agent, text)
+			m.entries = append(m.entries, entry{role: roleUser, text: text})
+
+			// O agente roda numa goroutine separada e fala com a TUI pelo canal.
+			// O buffer de 64 deixa o agente adiantar alguns eventos sem esperar a tela.
+			ch := make(chan agent.Event, 64)
+			m.events = ch
+			go m.agent.Run(context.Background(), text, ch)
+			return m, waitEvent(ch)
 		}
 	}
 
@@ -106,18 +129,46 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, cmd
 }
 
+// handleEvent aplica um evento do agente ao estado da tela.
+func (m *Model) handleEvent(ev agent.Event) {
+	switch ev := ev.(type) {
+	case agent.TextDelta:
+		// Se a última entrada já é a resposta em andamento, emenda o texto nela.
+		if n := len(m.entries); n > 0 && m.entries[n-1].role == roleAssistant {
+			m.entries[n-1].text += ev.Text
+		} else {
+			m.entries = append(m.entries, entry{role: roleAssistant, text: ev.Text})
+		}
+	case agent.Done:
+		if ev.Err != nil {
+			m.entries = append(m.entries, entry{role: roleError, text: ev.Err.Error()})
+		}
+	}
+}
+
 // View desenha a tela a partir do estado. Nunca altera o estado.
 func (m Model) View() tea.View {
 	header := headerStyle.Render("✻ agente-ai") + dimStyle.Render("  "+m.agent.Model+" · ctrl+c para sair")
 
 	status := ""
-	if m.busy {
+	if m.busy() {
 		status = dimStyle.Render("pensando…")
 	}
 	input := inputBorder.Render(m.input.View())
 
-	// Quebra as linhas longas na largura da tela.
-	wrapped := lipgloss.NewStyle().Width(max(m.width, 10)).Render(strings.Join(m.messages, "\n"))
+	var parts []string
+	for _, e := range m.entries {
+		switch e.role {
+		case roleUser:
+			parts = append(parts, userStyle.Render("> "+e.text))
+		case roleAssistant:
+			parts = append(parts, e.text)
+		case roleError:
+			parts = append(parts, errorStyle.Render("✗ "+e.text))
+		}
+	}
+	// Quebra as linhas longas na largura da tela; linha em branco entre entradas.
+	wrapped := lipgloss.NewStyle().Width(max(m.width, 10)).Render(strings.Join(parts, "\n\n"))
 
 	// Mostra só as últimas linhas que cabem entre o cabeçalho e o input.
 	available := max(m.height-lipgloss.Height(header)-lipgloss.Height(input)-1, 0)

@@ -4,13 +4,25 @@ package agent
 import (
 	"context"
 	"errors"
-	"strings"
 
 	"github.com/anthropics/anthropic-sdk-go/v2"
 )
 
 const systemPrompt = `Você é um assistente de programação que roda no terminal do usuário.
 Responda em português, de forma direta.`
+
+// Event é tudo o que o agente comunica para a interface enquanto trabalha.
+// É uma interface "fechada": só os tipos deste pacote a implementam.
+type Event interface{ isEvent() }
+
+// TextDelta é um pedaço da resposta, entregue assim que chega da API.
+type TextDelta struct{ Text string }
+
+// Done avisa que o turno acabou. Err é nil quando deu tudo certo.
+type Done struct{ Err error }
+
+func (TextDelta) isEvent() {}
+func (Done) isEvent()      {}
 
 // Agent mantém o cliente da API e o histórico da conversa.
 type Agent struct {
@@ -28,16 +40,28 @@ func New(model string) *Agent {
 	}
 }
 
-// Send envia uma mensagem do usuário e devolve a resposta em texto.
+// Run envia a mensagem do usuário e transmite a resposta pelo canal out,
+// pedaço por pedaço. Sempre termina com um evento Done e fecha o canal.
 //
-// A API não guarda estado: a cada chamada mandamos o histórico inteiro.
-// Por isso o Agent acumula as mensagens em a.messages.
-func (a *Agent) Send(ctx context.Context, prompt string) (string, error) {
+// Foi feito para rodar numa goroutine própria: go agent.Run(ctx, texto, canal)
+func (a *Agent) Run(ctx context.Context, prompt string, out chan<- Event) {
+	defer close(out) // avisa quem está lendo que não vem mais nada
+
+	checkpoint := len(a.messages)
 	a.messages = append(a.messages, anthropic.NewBetaUserMessage(anthropic.NewBetaTextBlock(prompt)))
 
-	resp, err := a.client.Beta.Messages.New(ctx, anthropic.BetaMessageNewParams{
+	err := a.stream(ctx, out)
+	if err != nil {
+		// Volta o histórico ao estado anterior para não deixar a conversa pela metade.
+		a.messages = a.messages[:checkpoint]
+	}
+	out <- Done{Err: err}
+}
+
+func (a *Agent) stream(ctx context.Context, out chan<- Event) error {
+	stream := a.client.Beta.Messages.NewStreaming(ctx, anthropic.BetaMessageNewParams{
 		Model:     anthropic.Model(a.Model),
-		MaxTokens: 16000,
+		MaxTokens: 64000, // com streaming não há risco de timeout HTTP, então damos folga
 		System:    []anthropic.BetaTextBlockParam{{Text: systemPrompt}},
 		Messages:  a.messages,
 		// Se o modelo recusar o pedido por política de segurança, a própria API
@@ -45,27 +69,31 @@ func (a *Agent) Send(ctx context.Context, prompt string) (string, error) {
 		Fallbacks: anthropic.BetaFallbacksParamOfDefault(),
 		Betas:     []anthropic.AnthropicBeta{anthropic.AnthropicBetaServerSideFallback2026_07_01},
 	})
-	if err != nil {
-		// Desfaz a mensagem do usuário para o histórico não ficar com
-		// duas mensagens de usuário seguidas na próxima tentativa.
-		a.messages = a.messages[:len(a.messages)-1]
-		return "", err
-	}
 
-	// A resposta do modelo também entra no histórico.
-	a.messages = append(a.messages, resp.ToParam())
-
-	if resp.StopReason == anthropic.BetaStopReasonRefusal {
-		return "", errors.New("o modelo recusou este pedido")
-	}
-
-	// A resposta vem como uma lista de blocos (texto, raciocínio, uso de ferramenta...).
-	// Por enquanto só nos interessam os blocos de texto.
-	var b strings.Builder
-	for _, block := range resp.Content {
-		if text, ok := block.AsAny().(anthropic.BetaTextBlock); ok {
-			b.WriteString(text.Text)
+	// A API manda uma sequência de eventos (início da mensagem, início de bloco,
+	// deltas de texto, fim de bloco...). Fazemos duas coisas com cada um:
+	//   1. Accumulate monta a mensagem completa, para guardar no histórico.
+	//   2. Se for um delta de texto, repassamos na hora para a interface.
+	msg := anthropic.BetaMessage{}
+	for stream.Next() {
+		event := stream.Current()
+		if err := msg.Accumulate(event); err != nil {
+			return err
+		}
+		if delta, ok := event.AsAny().(anthropic.BetaRawContentBlockDeltaEvent); ok {
+			if text, ok := delta.Delta.AsAny().(anthropic.BetaTextDelta); ok {
+				out <- TextDelta{Text: text.Text}
+			}
 		}
 	}
-	return b.String(), nil
+	if err := stream.Err(); err != nil {
+		return err
+	}
+
+	a.messages = append(a.messages, msg.ToParam())
+
+	if msg.StopReason == anthropic.BetaStopReasonRefusal {
+		return errors.New("o modelo recusou este pedido")
+	}
+	return nil
 }
