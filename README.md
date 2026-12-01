@@ -27,13 +27,19 @@ go run ./cmd/agente
 
 O modelo padrão é `claude-opus-5-5`. Para trocar, defina `AGENTE_MODEL` (ex.: `claude-sonnet-5-5`).
 
+## Testes
+
+```bash
+go test ./...
+```
+
 ## Roadmap
 
 - [x] TUI básica com Bubble Tea
 - [x] Integração com o Claude
 - [x] Respostas em streaming
 - [x] Markdown, rolagem e indicador de carregamento
-- [ ] Ferramentas (ler arquivos, listar diretórios) com loop de tool use
+- [x] Ferramentas (ler arquivos, listar diretórios) com loop de tool use
 - [ ] Ferramentas com permissão (escrever arquivos, rodar comandos)
 - [ ] Interrupção com Esc e slash commands
 - [ ] RAG com PostgreSQL + pgvector

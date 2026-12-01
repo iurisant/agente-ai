@@ -8,6 +8,7 @@ package tui
 
 import (
 	"context"
+	"fmt"
 	"strings"
 
 	"charm.land/bubbles/v2/spinner"
@@ -27,6 +28,7 @@ var (
 	dimStyle    = lipgloss.NewStyle().Foreground(lipgloss.Color("241"))
 	userStyle   = lipgloss.NewStyle().Bold(true)
 	errorStyle  = lipgloss.NewStyle().Foreground(lipgloss.Color("#F7768E"))
+	toolStyle   = lipgloss.NewStyle().Foreground(lipgloss.Color("#7AA2F7"))
 	inputBorder = lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(lipgloss.Color("240"))
 )
 
@@ -35,6 +37,8 @@ type role int
 const (
 	roleUser role = iota
 	roleAssistant
+	roleTool   // chamada de ferramenta: "⏺ read_file(main.go)"
+	roleResult // resultado da ferramenta, resumido
 	roleError
 )
 
@@ -42,6 +46,7 @@ const (
 type entry struct {
 	role     role
 	text     string
+	isError  bool   // para roleResult: a ferramenta falhou?
 	done     bool   // a resposta terminou de chegar?
 	rendered string // cache do markdown já renderizado (só quando done)
 }
@@ -205,13 +210,24 @@ func (m *Model) handleEvent(ev agent.Event) {
 		} else {
 			m.entries = append(m.entries, entry{role: roleAssistant, text: ev.Text})
 		}
+	case agent.ToolCall:
+		// O texto que veio antes da ferramenta ("Vou ler o arquivo...") já está completo.
+		m.finishAssistant()
+		m.entries = append(m.entries, entry{role: roleTool, text: fmt.Sprintf("%s(%s)", ev.Name, ev.Preview)})
+	case agent.ToolResult:
+		m.entries = append(m.entries, entry{role: roleResult, text: ev.Output, isError: ev.IsError})
 	case agent.Done:
-		if n := len(m.entries); n > 0 && m.entries[n-1].role == roleAssistant {
-			m.entries[n-1].done = true // a partir de agora ela é renderizada como markdown
-		}
+		m.finishAssistant()
 		if ev.Err != nil {
 			m.entries = append(m.entries, entry{role: roleError, text: ev.Err.Error()})
 		}
+	}
+}
+
+// finishAssistant marca a resposta em andamento como completa, para virar markdown.
+func (m *Model) finishAssistant() {
+	if n := len(m.entries); n > 0 && m.entries[n-1].role == roleAssistant {
+		m.entries[n-1].done = true
 	}
 }
 
@@ -232,6 +248,14 @@ func (m *Model) refresh() {
 			parts = append(parts, userStyle.Render(wrap.Render("> "+e.text)))
 		case roleAssistant:
 			parts = append(parts, m.renderAssistant(e, wrap))
+		case roleTool:
+			parts = append(parts, toolStyle.Render(wrap.Render("⏺ "+e.text)))
+		case roleResult:
+			style := dimStyle
+			if e.isError {
+				style = errorStyle
+			}
+			parts = append(parts, style.Render(wrap.Render(summarize(e.text))))
 		case roleError:
 			parts = append(parts, errorStyle.Render(wrap.Render("✗ "+e.text)))
 		}
@@ -240,6 +264,29 @@ func (m *Model) refresh() {
 	if follow {
 		m.viewport.GotoBottom()
 	}
+}
+
+// summarize mostra só as primeiras linhas do resultado de uma ferramenta.
+// O modelo recebe o resultado inteiro; a tela só precisa de uma prévia.
+func summarize(s string) string {
+	const maxLines = 5
+	lines := strings.Split(strings.TrimRight(s, "\n"), "\n")
+	extra := 0
+	if len(lines) > maxLines {
+		extra = len(lines) - maxLines
+		lines = lines[:maxLines]
+	}
+	for i, l := range lines {
+		prefix := "    "
+		if i == 0 {
+			prefix = "  ⎿ "
+		}
+		lines[i] = prefix + l
+	}
+	if extra > 0 {
+		lines = append(lines, fmt.Sprintf("    … +%d linhas", extra))
+	}
+	return strings.Join(lines, "\n")
 }
 
 // renderAssistant mostra texto cru enquanto a resposta chega e markdown quando termina.

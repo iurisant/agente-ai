@@ -18,7 +18,14 @@ func main() {
 		model = defaultModel
 	}
 
-	p := tea.NewProgram(tui.New(agent.New(model)))
+	// O agente trabalha no diretório onde o programa foi iniciado.
+	workdir, err := os.Getwd()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "erro:", err)
+		os.Exit(1)
+	}
+
+	p := tea.NewProgram(tui.New(agent.New(model, workdir)))
 	if _, err := p.Run(); err != nil {
 		fmt.Fprintln(os.Stderr, "erro:", err)
 		os.Exit(1)
