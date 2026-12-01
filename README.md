@@ -1,5 +1,7 @@
 # agente-ai
 
+[![CI](https://github.com/iurisant/agente-ai/actions/workflows/ci.yml/badge.svg)](https://github.com/iurisant/agente-ai/actions/workflows/ci.yml)
+
 Um agente de IA para o terminal, no estilo do Claude Code, escrito em **Go** com **Bubble Tea**.
 Funciona com 10 provedores de IA, todos configuráveis pelo próprio terminal.
 
@@ -80,6 +82,10 @@ sempre pede sua confirmação antes. Trocar de modelo com `/model` mantém a con
 go test ./...
 ```
 
+A cada push, o [GitHub Actions](https://github.com/iurisant/agente-ai/actions) verifica a formatação
+(`gofmt`), roda o `go vet`, os testes com detector de *race conditions* e o build em Linux,
+Windows e macOS.
+
 ## Roadmap
 
 - [x] TUI básica com Bubble Tea
@@ -91,4 +97,5 @@ go test ./...
 - [x] Interrupção com Esc e slash commands
 - [x] Múltiplos provedores de IA
 - [x] Escolha de provedor, modelo e chave pelo terminal (`/model`, `/key`)
+- [x] Integração contínua com GitHub Actions
 - [ ] RAG com PostgreSQL + pgvector

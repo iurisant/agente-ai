@@ -1,0 +1,65 @@
+# Integração contínua: roda a cada push e pull request na branch main.
+# Os resultados aparecem na aba "Actions" do repositório no GitHub.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+# Se um push novo chegar enquanto o anterior ainda roda, cancela o antigo.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # Verificações de qualidade: rodam uma vez só, no Linux.
+  lint:
+    name: Formatação e análise estática
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod # usa a mesma versão do Go declarada no projeto
+
+      - name: gofmt
+        # gofmt -l lista os arquivos fora do padrão; se a lista não estiver vazia, falha.
+        run: |
+          unformatted=$(gofmt -l .)
+          if [ -n "$unformatted" ]; then
+            echo "Arquivos sem gofmt:"
+            echo "$unformatted"
+            exit 1
+          fi
+
+      - name: go vet
+        run: go vet ./...
+
+      - name: Testes com detector de race conditions
+        # -race encontra acessos concorrentes inseguros entre goroutines.
+        run: go test -race ./...
+
+  # Testes e build nos três sistemas operacionais.
+  test:
+    name: Testes (${{ matrix.os }})
+    needs: lint
+    strategy:
+      fail-fast: false # se um sistema falhar, os outros continuam (para ver todos os erros)
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+
+      - name: Testes
+        run: go test ./...
+
+      - name: Build
+        run: go build -o dist/ ./cmd/agente
